@@ -56,7 +56,7 @@ const toc: [string, string][] = [
   ['headers', 'Response headers'],
   ['reload', 'Changing config without downtime'],
   ['rate-limiting', 'Rate limiting in depth'],
-  ['caching', 'Semantic caching in depth'],
+  ['caching', 'Response caching in depth'],
   ['metrics', 'Metrics and observability'],
   ['deploying', 'Deploying to production'],
   ['dashboard', 'Using this dashboard'],
@@ -86,23 +86,23 @@ const concepts: [string, React.ReactNode][] = [
   ],
   [
     'Failover',
-    'If the chosen backend refuses the connection or returns a server error, inferoute marks it unhealthy and immediately retries the request on the next healthy backend, up to three attempts, before giving up.',
+    'inferoute tries another backend (up to three attempts) only when the first could not have done the work: no connection could be made, or it answered 429, 502, 503 or 504. Once a backend has the request it is never sent elsewhere, so a generation is never paid for twice: a backend that runs past upstream_timeout gets the caller a 504, and a 500 is passed straight back. Retries are capped at about 20% of traffic.',
   ],
   [
     'Health check',
-    'A background loop that sends a plain GET to each backend on a path and interval you configure. A backend that stops responding is taken out of rotation until it recovers, so failover usually happens before a caller ever sees an error.',
+    'A background loop that sends a plain GET to each backend on a path and interval you configure. Only a 2xx counts as healthy. A backend that fails is taken out of rotation until it recovers, so failover usually happens before a caller ever sees an error.',
   ],
   [
     'Rate limit (token bucket)',
     'A cap on how fast one caller can send requests. Each API key gets a bucket that refills at a steady rate (requests_per_second) and holds a small reserve (burst). A request takes one token; when the bucket is empty the caller gets HTTP 429 until it refills.',
   ],
   [
-    'Semantic cache',
-    'An optional response cache keyed on the meaning of the prompt rather than an exact string match. Two prompts that are close enough in an embedding vector space are treated as the same question, so the second one is answered instantly from storage instead of hitting a backend.',
+    'Response cache',
+    'An optional cache of chat responses in NuclaDB. In exact mode (the default) only an identical conversation from the same caller is served from storage. In semantic mode earlier turns may be worded a little differently, but the last user message must still match exactly.',
   ],
   [
     'Embedding distance',
-    'A number measuring how far apart two prompts are in meaning. 0 is identical, larger is less similar. The cache counts a stored prompt as a match when its distance to the new prompt is below max_distance. Smaller max_distance means stricter matching.',
+    'Used in semantic mode only. A number measuring how far apart two prompts are in meaning. 0 is identical, larger is less similar. A stored prompt matches when its distance to the new one is at most max_distance, so a smaller value is stricter.',
   ],
 ]
 
@@ -110,7 +110,7 @@ const configFields: [string, React.ReactNode][] = [
   ['listen_addr', 'The address inferoute itself listens on. Default ":8081".'],
   [
     'health_check_path, health_check_interval',
-    'The path to GET on every backend to confirm it is alive, and how often to do it. Defaults: "/" every 10 seconds.',
+    'The path to GET on every backend to confirm it is alive, and how often to do it. Only a 2xx counts as healthy. Defaults: "/" every 10 seconds; use "/health" for vLLM and SGLang.',
   ],
   [
     'backends (required)',
@@ -131,28 +131,43 @@ const configFields: [string, React.ReactNode][] = [
   ],
   [
     'cache.enabled',
-    'Turn semantic response caching on or off. Off by default. Requires a running NuclaDB instance.',
+    'Turn response caching on or off. Off by default. Needs a running NuclaDB instance and api_keys (or cache.allow_without_api_keys, which keeps entries per client address).',
+  ],
+  [
+    'cache.mode',
+    '"exact" (default): only an identical conversation hits. "semantic": earlier turns can differ within max_distance, the last user message cannot.',
+  ],
+  [
+    'cache.ttl, cache.encryption_key',
+    'How long an entry may be served (default 24h); expired entries are deleted in the background. encryption_key seals stored responses with AES-GCM under a key per caller. Prompts are never stored, only hashes of them.',
   ],
   [
     'usage.budget_tokens, .budget_window',
-    'How many tokens (prompt + completion, as the backend reports them) each caller may use per window. Default window "24h"; 0 tokens, the default, means no budget. Over it, requests get 429 until the window resets.',
+    'How many tokens (prompt + completion) each caller may use per window. Default window "24h"; 0 tokens, the default, means no budget. Each request reserves its prompt estimate plus max_tokens (or usage.default_reserve_tokens, default 1024) before it is sent, so concurrent requests cannot run far past the budget. Over it, requests get 429 until the window resets.',
   ],
   [
     'usage.redis_addr',
-    'Leave empty and each inferoute process keeps its own budget counts. Set it to a Redis address and several instances share them.',
+    'Leave empty and each inferoute process keeps its own budget counts. Set it to a Redis address and several instances share them. If Redis goes down, each instance counts on its own and writes what it counted back when Redis returns; inferoute_redis_fallback is 1 meanwhile.',
+  ],
+  [
+    'usage.fail_closed',
+    'With usage.redis_addr set, answer 503 token_budget_unavailable while Redis is down instead of counting per instance. Off by default.',
   ],
   [
     'usage.stream_usage',
     'Ask streaming backends to report token usage so streams are counted. Always on while a budget is set. Clients then get one extra final chunk with an empty choices list.',
   ],
-  ['cache.nucladb_addr', 'Where that NuclaDB instance is reachable.'],
+  [
+    'cache.nucladb_addr, .nucladb_api_key',
+    'Where that NuclaDB instance is, and the key to send it. Plain http:// is refused for anything but loopback unless cache.allow_plaintext is set.',
+  ],
   [
     'cache.embedding_backend_addr, .embedding_model',
-    'Which Ollama-compatible server and model turn a prompt into a vector for cache lookups.',
+    'Which Ollama-compatible server and model turn a prompt into a vector. Exact mode only embeds when storing, because NuclaDB needs a vector for every entry.',
   ],
   [
     'cache.max_distance',
-    'How close a stored prompt must be to count as a hit. This is a distance, not a similarity score: 0 means identical, and a smaller number is a stricter match. See the caching section below, this one is easy to set backwards.',
+    'Semantic mode: how close a stored prompt must be to count as a hit. Unset means 0.05. This is a distance, not a similarity score: 0 means identical, and a smaller number is a stricter match. See the caching section below, this one is easy to set backwards.',
   ],
   ['cache.tenant_id', 'The NuclaDB tenant the cache vectors are stored under.'],
   [
@@ -165,8 +180,21 @@ const configFields: [string, React.ReactNode][] = [
   ],
   [
     'api_keys',
-    'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP.',
+    'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP. An address that sends 20 bad keys in a minute gets 429 for the rest of that minute.',
   ],
+  [
+    'proxy_paths',
+    'The paths forwarded to backends. Defaults to /v1/chat/completions, /v1/completions and /v1/embeddings; anything else under /v1/ gets 404, so a backend\'s admin or file routes are never reachable through the gateway.',
+  ],
+  [
+    'max_concurrent_per_caller',
+    'Requests one caller may have in flight; more get 429. 0, the default, means no cap.',
+  ],
+  [
+    'shutdown_drain_delay',
+    'How long /readyz answers 503 after SIGTERM before the listener closes, so a load balancer stops sending traffic first. Default 0s.',
+  ],
+  ['tls_cert_file, tls_key_file', 'Serve HTTPS directly from these PEM files. Both or neither.'],
 ]
 
 const endpoints: [string, React.ReactNode][] = [
@@ -189,17 +217,17 @@ const endpoints: [string, React.ReactNode][] = [
   ],
   [
     'GET /metrics',
-    'Prometheus text format: request counts and latency by model and backend, tokens used by model, backend and caller, and cache hit / miss / error counts.',
+    'Prometheus text format: request counts and latency by model and backend, tokens used by model, backend and caller, responses charged an estimate (inferoute_unmetered_responses_total by reason: no_usage, truncated, timeout), whether Redis is down (inferoute_redis_fallback), and cache hit / miss / error counts.',
   ],
   ['GET /healthz', 'A liveness probe for load balancers and orchestrators. Always 200 while the process is running.'],
-  ['GET /readyz', 'A readiness probe. Returns 503 while no backend can take traffic.'],
+  ['GET /readyz', 'A readiness probe. Returns 503 while no backend can take traffic, and while the gateway is draining after SIGTERM.'],
   ['GET /docs', "inferoute's own documentation page, served straight from the binary."],
 ]
 
 const headers: [string, React.ReactNode][] = [
   [
     'X-Inferoute-Backend',
-    'The name of the backend that served the response, or "cache" when the answer came from the semantic cache.',
+    'The name of the backend that served the response, or "cache" when the answer came from the cache.',
   ],
   ['X-Inferoute-Cache', 'Set to "hit" when the response was served from the cache. Absent otherwise.'],
 ]
@@ -302,7 +330,7 @@ export default function Docs() {
           ],
           [
             'Cache lookup',
-            'If caching is on, the prompt is turned into a vector and looked up in NuclaDB. If a stored prompt is within max_distance, its saved response is returned immediately, a streamed answer is replayed byte for byte, and no backend is contacted. The response carries X-Inferoute-Cache: hit.',
+            'If caching is on and the request offers no tools, inferoute looks for a stored answer to this conversation from this caller. In exact mode that is a lookup by hash; in semantic mode the prompt is embedded and a close match with the same last user message counts. A hit is replayed with a fresh id and created time, and no backend is contacted. The response carries X-Inferoute-Cache: hit.',
           ],
           [
             'Pick a backend',
@@ -310,7 +338,7 @@ export default function Docs() {
           ],
           [
             'Forward and, if needed, fail over',
-            'The request is forwarded to the chosen backend. On a connection error or a 5xx, that backend is marked unhealthy and the request is retried on the next one, up to three attempts total. If all three fail, the caller gets HTTP 502.',
+            'The request is forwarded to the chosen backend. Only when it could not have done the work (no connection, or 429, 502, 503, 504) is it tried on another backend, up to three attempts. A backend that has the request keeps it: a timeout gets the caller a 504 and a 500 is passed back, so a generation is never run twice.',
           ],
           [
             'Stream back and record',
@@ -464,7 +492,7 @@ inferouted -config config.example.json`}</Pre>
         same buckets.
       </P>
 
-      <H2 id="caching">Semantic caching in depth</H2>
+      <H2 id="caching">Response caching in depth</H2>
       <P>
         The cache lets inferoute answer a question it has effectively seen before without running
         inference again. It is off until you set <Code>cache.enabled</Code> to true, and it needs a
@@ -474,21 +502,24 @@ inferouted -config config.example.json`}</Pre>
       <P>How a lookup works:</P>
       <ol className="mt-3 space-y-2 text-sm text-ink-dim">
         <li>
-          <span className="text-ink">Embed.</span> The prompt text is sent to the embedding model at{' '}
-          <Code>cache.embedding_backend_addr</Code> and comes back as a vector.
+          <span className="text-ink">Exact mode (default).</span> The conversation, model and
+          parameters are hashed, and NuclaDB is asked for that one entry, scoped to the caller.
         </li>
         <li>
-          <span className="text-ink">Search.</span> NuclaDB returns the closest stored prompt and its
-          distance from this one.
+          <span className="text-ink">Semantic mode.</span> The prompt is embedded at{' '}
+          <Code>cache.embedding_backend_addr</Code> and NuclaDB returns the closest stored entry from
+          the same caller with the same last user message. It hits if its distance is at most{' '}
+          <Code>cache.max_distance</Code>.
         </li>
         <li>
-          <span className="text-ink">Decide.</span> If that distance is below{' '}
-          <Code>cache.max_distance</Code>, it is a hit: the stored response is returned as-is, and a
-          streamed response is replayed as the exact bytes first captured.
+          <span className="text-ink">Replay.</span> A hit is returned with a new <Code>id</Code> and{' '}
+          <Code>created</Code>; a streamed answer keeps its SSE framing.
         </li>
         <li>
-          <span className="text-ink">Store.</span> On a miss, once the backend has answered, the new
-          prompt and response are written to the cache in the background.
+          <span className="text-ink">Store.</span> On a miss, once the backend has answered, the
+          response (sealed when <Code>cache.encryption_key</Code> is set) and hashes of the prompt are
+          written in the background. The prompt itself is never stored, and entries expire after{' '}
+          <Code>cache.ttl</Code>.
         </li>
       </ol>
       <div className="panel mt-4 border-warn/40 p-4">

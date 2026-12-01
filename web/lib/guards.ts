@@ -1,5 +1,9 @@
+import dns from 'node:dns'
 import { lookup } from 'node:dns/promises'
-import { BlockList, isIP } from 'node:net'
+import http from 'node:http'
+import https from 'node:https'
+import { BlockList, isIP, type LookupFunction } from 'node:net'
+import { Readable } from 'node:stream'
 
 /** An error whose message is safe to show the caller. */
 export class ValidationError extends Error {
@@ -60,17 +64,21 @@ type Resolve = (host: string) => Promise<string[]>
 const resolveHost: Resolve = async (host) => (await lookup(host, { all: true })).map((a) => a.address)
 
 /**
- * Stops signed-in users from aiming this server at its own network. Private
- * addresses are allowed in development, or with ALLOW_PRIVATE_GATEWAYS=true
- * when gateways really do live on a private network.
- *
- * ponytail: fetch resolves the name again, so a DNS-rebinding host can slip
- * through between the two lookups. Pin the address in a custom dispatcher if
- * this app ever runs next to sensitive unauthenticated services.
+ * Private addresses are allowed in development, or with
+ * ALLOW_PRIVATE_GATEWAYS=true when gateways really do live on a private
+ * network.
+ */
+export const privateAllowed = () =>
+  process.env.NODE_ENV !== 'production' || process.env.ALLOW_PRIVATE_GATEWAYS === 'true'
+
+/**
+ * Stops signed-in users from aiming this server at its own network. This is
+ * the early check that gives a clear error when a connection is saved;
+ * gatewayRequest repeats it on the address it actually connects to.
  */
 export async function assertPublicGateway(
   url: string,
-  allowPrivate = process.env.NODE_ENV !== 'production' || process.env.ALLOW_PRIVATE_GATEWAYS === 'true',
+  allowPrivate = privateAllowed(),
   resolve = resolveHost,
 ): Promise<void> {
   if (allowPrivate) return
@@ -84,6 +92,66 @@ export async function assertPublicGateway(
     }
   }
   if (addresses.some(isPrivateAddress)) throw new ValidationError('gateway address is not allowed')
+}
+
+/**
+ * A DNS lookup for the socket itself: it fails if any address is private, so
+ * the address that was checked is the one connected to. A host that answers
+ * public first and private second (DNS rebinding) cannot get past it.
+ */
+export const publicLookup: LookupFunction = (hostname, options, callback) => {
+  dns.lookup(hostname, { ...options, all: true }, (err, addrs) => {
+    if (err) return callback(err, '', 0)
+    if (addrs.length === 0 || addrs.some((a) => isPrivateAddress(a.address))) {
+      return callback(new ValidationError('gateway address is not allowed'), '', 0)
+    }
+    if (options.all) return (callback as unknown as (e: null, a: dns.LookupAddress[]) => void)(null, addrs)
+    callback(null, addrs[0].address, addrs[0].family)
+  })
+}
+
+export interface GatewayInit {
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  signal?: AbortSignal
+}
+
+/**
+ * fetch, but over node:http with publicLookup on the socket. Redirects are
+ * returned as they are, never followed.
+ */
+export function gatewayRequest(url: string, init: GatewayInit = {}, allowPrivate = privateAllowed()): Promise<Response> {
+  const u = new URL(url)
+  const host = u.hostname.replace(/^\[|\]$/g, '')
+  // Node skips the lookup for a literal IP, so check that here.
+  if (!allowPrivate && isIP(host) && isPrivateAddress(host)) {
+    return Promise.reject(new ValidationError('gateway address is not allowed'))
+  }
+  const send = u.protocol === 'https:' ? https.request : http.request
+  return new Promise((resolve, reject) => {
+    const req = send(
+      u,
+      {
+        method: init.method ?? 'GET',
+        headers: init.headers,
+        signal: init.signal,
+        lookup: allowPrivate ? undefined : publicLookup,
+      },
+      (res) => {
+        const headers = new Headers()
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v)
+        }
+        const status = res.statusCode ?? 502
+        const empty = status === 204 || status === 304 || init.method === 'HEAD'
+        if (empty) res.resume()
+        resolve(new Response(empty ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>), { status, headers }))
+      },
+    )
+    req.on('error', reject)
+    req.end(init.body)
+  })
 }
 
 /** Reads a body as text, failing once it exceeds max bytes. */
