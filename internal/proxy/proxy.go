@@ -63,6 +63,7 @@ type Handler struct {
 	CallerKey func(*http.Request) string
 
 	perCaller callerLimit
+	paths     pathSet
 
 	retries retryBudget // caps retries to a share of traffic
 
@@ -128,6 +129,13 @@ func (h *Handler) Aliases() map[string]string { return *h.aliases.Load() }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	// Only listed endpoints reach a backend, and only by their plain
+	// spelling: an escaped or dotted path could reach a different route on
+	// the backend than the one checked here.
+	if r.URL.RawPath != "" || !h.paths.allows(r.URL.Path) {
+		apierr.Write(w, http.StatusNotFound, apierr.InvalidRequest, "unknown_endpoint", "this endpoint is not served")
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		apierr.Write(w, http.StatusMethodNotAllowed, apierr.InvalidRequest, "method_not_allowed", "this endpoint accepts POST")
@@ -800,5 +808,19 @@ func (l *callerLimit) release(caller string) {
 	defer l.mu.Unlock()
 	if l.inflight[caller]--; l.inflight[caller] <= 0 {
 		delete(l.inflight, caller)
+	}
+}
+
+// pathSet is the set of paths forwarded to backends. Empty allows any.
+type pathSet map[string]bool
+
+func (p pathSet) allows(path string) bool { return len(p) == 0 || p[path] }
+
+// SetProxyPaths limits forwarding to these exact paths. Call it before
+// serving; nil or empty forwards every path.
+func (h *Handler) SetProxyPaths(paths []string) {
+	h.paths = pathSet{}
+	for _, p := range paths {
+		h.paths[p] = true
 	}
 }

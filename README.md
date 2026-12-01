@@ -201,9 +201,10 @@ one). Plain-English rundown of each section:
 | `cache.tenant_id` | The NuclaDB tenant inferoute's cache vectors are stored under. |
 | `model_aliases` | Maps a requested model name to the one your backends actually serve, e.g. `{"gpt-4": "llama3"}` routes `gpt-4` requests to whatever backend lists `llama3`. Empty by default (no aliasing). |
 | `cors_origins` | Browser origins allowed to call the HTTP API directly. `["*"]` allows any origin; otherwise list each exactly. Empty by default, which allows none. The `web/` dashboard calls gateways from its server and does not need an entry. Non-browser clients send no `Origin` and are unaffected. |
-| `api_keys` | Allowlist of bearer tokens. When non-empty, every `/v1/*` route and `/metrics` require a listed `Authorization: Bearer <key>` and answer `401` otherwise. `/healthz`, `/readyz` and `/docs` stay public. Empty (the default) leaves the gateway open. Values may use `${VAR}`. Reloaded on `SIGHUP`. |
+| `api_keys` | Allowlist of bearer tokens. When non-empty, every `/v1/*` route and `/metrics` require a listed `Authorization: Bearer <key>` and answer `401` otherwise. `/healthz`, `/readyz` and `/docs` stay public. Empty (the default) leaves the gateway open. Values may use `${VAR}`. Reloaded on `SIGHUP`. An address that sends 20 bad keys in a minute gets `429` for the rest of that minute. |
 | `trusted_proxies` | CIDR ranges of proxies whose `X-Forwarded-For` is believed when identifying a client. Empty by default, so the header is ignored. |
 | `max_request_body_bytes` | Largest accepted request body. Defaults to 16 MiB. |
+| `proxy_paths` | The paths forwarded to backends. Defaults to `/v1/chat/completions`, `/v1/completions` and `/v1/embeddings`; any other path under `/v1/` gets `404`, as does a path with escaped characters, so a backend's admin or file routes are never reachable through the gateway. |
 | `max_concurrent_requests` | Requests handled at once before the gateway answers `503` with `Retry-After`. Defaults to 1024; `0` disables the limit. A request only takes a slot once its body has arrived, so slow uploads cannot hold slots. |
 | `max_concurrent_per_caller` | Requests one caller (API key, or client IP without keys) may have in flight; more get `429`. `0`, the default, means no cap. |
 | `upstream_timeout` | How long to wait for a backend's response headers, which for a non-streaming request is the whole generation. Defaults to `5m`. |
@@ -420,6 +421,9 @@ These defaults changed and can affect an existing deployment:
 - Unknown config fields are rejected at startup. Run `inferouted -check` first.
 - When every backend fails, the client gets the last backend's real status and
   body instead of a generic `502`.
+- Only `proxy_paths` are forwarded. Anything else under `/v1/` (files,
+  fine-tuning, a backend's own admin routes) now gets `404`; list it in
+  `proxy_paths` if you relied on it.
 - A `500` from a backend is now returned to the client instead of being
   retried on another backend, and a backend that is still generating when
   `upstream_timeout` runs out gets the client a `504` instead of a retry. Set

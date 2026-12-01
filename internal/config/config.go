@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	urlpath "path"
 	"regexp"
 	"strings"
 	"time"
@@ -142,6 +143,10 @@ type Config struct {
 	// default) leaves the proxy open, matching inferoute's default posture.
 	// Reloaded on SIGHUP alongside backends.
 	APIKeys []string `json:"api_keys"`
+	// ProxyPaths are the request paths forwarded to backends. Anything
+	// else under /v1/ gets 404. Defaults to chat completions, completions
+	// and embeddings.
+	ProxyPaths []string `json:"proxy_paths"`
 	// MaxRequestBodyBytes rejects larger request bodies with 413.
 	MaxRequestBodyBytes int64 `json:"max_request_body_bytes"`
 	// ShutdownTimeout is how long running requests get to finish on SIGTERM.
@@ -293,6 +298,14 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
 		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)
+	}
+	if cfg.ProxyPaths == nil {
+		cfg.ProxyPaths = []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}
+	}
+	for _, p := range cfg.ProxyPaths {
+		if !strings.HasPrefix(p, "/v1/") || strings.Contains(p, "..") || strings.Contains(p, "//") || p != urlpath.Clean(p) {
+			return nil, fmt.Errorf("config %s: proxy_paths: %q must be a clean path under /v1/", path, p)
+		}
 	}
 	if cfg.RedisTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: redis_timeout must be positive", path)

@@ -263,6 +263,10 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 		w.Header().Set("X-Request-Id", id)
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
+		caller := "anonymous" // read now: the gate removes the key
+		if token := apiauth.Bearer(r); token != "" {
+			caller = apiauth.Fingerprint(token)[:12]
+		}
 		defer func() {
 			switch r.URL.Path {
 			case "/healthz", "/readyz", "/metrics":
@@ -270,7 +274,7 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 			}
 			slog.Info("request", "id", id, "method", r.Method, "path", r.URL.Path, "status", sw.status,
 				"duration_ms", time.Since(start).Milliseconds(), "client", ratelimit.ClientIP(r, trusted),
-				"backend", w.Header().Get("X-Inferoute-Backend"))
+				"backend", w.Header().Get("X-Inferoute-Backend"), "caller", caller)
 		}()
 		h.ServeHTTP(sw, r)
 	})

@@ -937,3 +937,24 @@ func TestPerCallerConcurrencyCap(t *testing.T) {
 		t.Fatalf("greedy second request %d, other caller %d", second.Code, other.Code)
 	}
 }
+
+func TestOnlyListedPathsAreForwarded(t *testing.T) {
+	var calls atomic.Int32
+	url := countingUpstream(t, &calls, func(w http.ResponseWriter, r *http.Request) {})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetProxyPaths([]string{"/v1/chat/completions"})
+	for _, target := range []string{"/v1/files", "/v1/chat%2Fcompletions", "/v1/chat/completions/../../admin"} {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(modelBody))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", target, rec.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("%d requests reached the backend", calls.Load())
+	}
+	if rec := post(h, modelBody); rec.Code != http.StatusOK {
+		t.Fatalf("listed path: status %d", rec.Code)
+	}
+}

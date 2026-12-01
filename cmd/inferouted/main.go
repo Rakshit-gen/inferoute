@@ -71,6 +71,7 @@ func main() {
 	h.MaxBodyBytes = cfg.MaxRequestBodyBytes
 	h.SetMaxConcurrent(cfg.MaxConcurrentRequests)
 	h.SetMaxConcurrentPerCaller(cfg.MaxConcurrentPerCaller)
+	h.SetProxyPaths(cfg.ProxyPaths)
 	trusted := cfg.TrustedProxies
 	h.CallerKey = func(r *http.Request) string { return ratelimit.CallerKey(r, trusted) }
 	h.UpstreamTimeout = time.Duration(cfg.UpstreamTimeout)
@@ -135,6 +136,7 @@ func main() {
 	}
 
 	gate := apiauth.New(cfg.APIKeys)
+	gate.ClientIP = func(r *http.Request) string { return ratelimit.ClientIP(r, trusted) }
 	if gate.Required() {
 		log.Printf("inferouted: API-key auth enabled (%d key(s))", len(cfg.APIKeys))
 	}
