@@ -1,0 +1,78 @@
+# Configuration
+
+inferoute reads one JSON file, passed with `-config` (default
+`./config.json`). `config.example.json` is a working starting point. Only
+`backends` is required; everything else has a default. Unknown fields are
+rejected, so run `inferouted -check -config your.json` after editing.
+
+String values for keys (`api_keys`, `backends[].api_key`, `cache.*_api_key`,
+`cache.encryption_key`) may use `${VAR}` to read from the environment.
+
+`SIGHUP` reloads `backends`, `load_balancing`, `model_aliases`, `api_keys`
+and the health-check settings. Everything else needs a restart.
+
+| Field | What it does |
+|---|---|
+| `listen_addr` | The address inferoute itself listens on, e.g. `:8081`. |
+| `health_check_path`, `health_check_interval` | Which path to `GET` on each backend to check it's alive, and how often. Only a `2xx` counts as healthy. The default `/` works for Ollama; use `/health` for vLLM and SGLang. |
+| `backends` | The list of servers to route to. Each entry is `{name, url, models, path_prefix, api_key, weight}`: `models` is the list of model names that backend can serve (two backends listing the same model get load-balanced between); `path_prefix` is prepended to the client's request path for backends that mount their API under a path (e.g. Groq's OpenAI-compatible endpoint lives under `/openai`, so `path_prefix: "/openai"` turns a client's `/v1/chat/completions` into `/openai/v1/chat/completions`); `api_key`, if set, is sent as that backend's `Authorization: Bearer` header, overriding whatever the client sent, for gatewaying a hosted provider behind a key callers shouldn't need to know; `weight` biases the `weighted` load-balancing strategy toward beefier backends (default 1, ignored by the other strategies). All optional. |
+| `load_balancing` | How to pick a backend among the healthy ones for a model: `round_robin` (default, even rotation), `least_pending` (fewest in-flight requests: best when request durations vary a lot), `weighted` (random, biased by each backend's `weight`), or `prefix_affinity` (send a chat request to the backend that already served the longest part of its conversation, so the engine's prefix cache is reused). |
+| `rate_limit.enabled` | Turn per-API-key rate limiting on or off. Off by default. |
+| `rate_limit.requests_per_second`, `.burst` | Steady-state rate and how many requests can burst above it before a caller starts getting `429`s. |
+| `rate_limit.redis_addr` | Leave empty for a per-instance limiter (fine for one gateway). Set to a `host:port` to share limit state across a fleet of inferoute instances via Redis instead. |
+| `cache.enabled` | Turn response caching on or off. Off by default, and requires a running [NuclaDB](https://github.com/Rakshit-gen/NuclaDB) instance and `api_keys` (or `cache.allow_without_api_keys`, which scopes entries per client address). |
+| `cache.mode` | `exact` (default): only an identical conversation is served from cache. `semantic`: earlier turns may be worded differently, within `max_distance`, but the last user message must be identical. |
+| `cache.nucladb_addr`, `.nucladb_api_key` | Where that NuclaDB instance is, and the key to send it. `http://` is refused for anything but loopback unless `cache.allow_plaintext` is set. |
+| `cache.embedding_backend_addr`, `.embedding_model`, `.embedding_api_key` | Which Ollama-compatible server and model turn a prompt into a vector. Exact mode only embeds when storing, because NuclaDB needs a vector for every entry. |
+| `cache.max_distance` | Semantic mode: how close a cached prompt has to be to count as a hit. Unset means `0.05`; `0` means identical embeddings only. See the note below, the naming is easy to get backwards. |
+| `cache.encryption_key` | Encrypts stored responses with AES-GCM under a key derived per scope. Prompts are never stored either way, only hashes of them. Supports `${VAR}`. |
+| `cache.tenant_id` | The NuclaDB tenant inferoute's cache vectors are stored under. |
+| `model_aliases` | Maps a requested model name to the one your backends actually serve, e.g. `{"gpt-4": "llama3"}` routes `gpt-4` requests to whatever backend lists `llama3`. Empty by default (no aliasing). |
+| `cors_origins` | Browser origins allowed to call the HTTP API directly. `["*"]` allows any origin; otherwise list each exactly. Empty by default, which allows none. The `web/` dashboard calls gateways from its server and does not need an entry. Non-browser clients send no `Origin` and are unaffected. |
+| `api_keys` | Allowlist of bearer tokens. When non-empty, every `/v1/*` route and `/metrics` require a listed `Authorization: Bearer <key>` and answer `401` otherwise. `/healthz`, `/readyz` and `/docs` stay public. Empty (the default) leaves the gateway open. Values may use `${VAR}`. Reloaded on `SIGHUP`. An address that sends 20 bad keys in a minute gets `429` for the rest of that minute. |
+| `trusted_proxies` | CIDR ranges of proxies whose `X-Forwarded-For` is believed when identifying a client. Empty by default, so the header is ignored. |
+| `max_request_body_bytes` | Largest accepted request body. Defaults to 16 MiB. |
+| `proxy_paths` | The paths forwarded to backends. Defaults to `/v1/chat/completions`, `/v1/completions` and `/v1/embeddings`; any other path under `/v1/` gets `404`, as does a path with escaped characters, so a backend's admin or file routes are never reachable through the gateway. |
+| `max_concurrent_requests` | Requests handled at once before the gateway answers `503` with `Retry-After`. Defaults to 1024; `0` disables the limit. A request only takes a slot once its body has arrived, so slow uploads cannot hold slots. |
+| `max_concurrent_per_caller` | Requests one caller (API key, or client IP without keys) may have in flight; more get `429`. `0`, the default, means no cap. |
+| `upstream_timeout` | How long to wait for a backend's response headers, which for a non-streaming request is the whole generation. Defaults to `5m`. |
+| `stream_idle_timeout` | Longest allowed gap between response chunks. Defaults to `2m`. |
+| `shutdown_timeout` | How long running requests get to finish after `SIGTERM`. Defaults to `30s`. |
+| `shutdown_drain_delay` | How long `/readyz` answers `503` after `SIGTERM` before the listener closes, so a load balancer stops sending traffic first. Defaults to `0s`; the Helm chart sets `5s`. |
+| `tls_cert_file`, `tls_key_file` | Serve HTTPS directly from these PEM files. Both or neither. |
+| `cache.ttl`, `cache.lookup_timeout` | How long an entry may be served (default `24h`, `0s` keeps it indefinitely) and the limit on the lookup made before each request (default `2s`). Expired entries are deleted from NuclaDB in the background. |
+| `usage.budget_tokens`, `.budget_window` | Tokens (prompt + completion, as the backend reports them) each caller may use per window, e.g. `1000000` per `24h` (the default window). `0`, the default, means no budget. A caller is an API key, or a client IP when `api_keys` is empty. Windows line up with the Unix epoch, so every instance agrees on when they reset. |
+| `usage.redis_addr` | Leave empty to count budgets per instance. Set to a Redis `host:port` or `redis://` URL to share them across instances. If Redis goes down, each instance counts on its own until it is back and then writes what it counted into Redis. `inferoute_redis_fallback{component}` is 1 during an outage. |
+| `usage.fail_closed` | With `usage.redis_addr` set, answer `503 token_budget_unavailable` while Redis is down instead of counting per instance. Off by default. |
+| `usage.default_reserve_tokens` | Completion tokens reserved for a request that sets no `max_tokens`. Defaults to 1024. |
+| `redis_timeout` | Limit on each Redis call made for rate limits and budgets. Defaults to `250ms`. |
+| `usage.stream_usage` | Add `stream_options.include_usage` to streaming requests so they report usage and get metered. Always on while a budget is set. Off by default, because the client then gets one extra final chunk with an empty `choices` list (what OpenAI sends when you ask for usage). |
+
+## Example
+
+```json
+{
+  "listen_addr": ":8081",
+  "health_check_path": "/health",
+  "load_balancing": "prefix_affinity",
+  "backends": [
+    {"name": "vllm-a", "url": "http://10.0.0.11:8000", "models": ["llama3"]},
+    {"name": "vllm-b", "url": "http://10.0.0.12:8000", "models": ["llama3"], "weight": 2}
+  ],
+  "model_aliases": {"gpt-4o-mini": "llama3"},
+  "api_keys": ["${INFEROUTE_KEY}"],
+  "usage": {"budget_tokens": 1000000, "budget_window": "24h", "redis_addr": "redis:6379"}
+}
+```
+
+## Cache notes
+
+Two things fail quietly in `semantic` mode if they are set wrong:
+
+- `nucladbd -dim` must match the embedding model's output size. NuclaDB
+  uses one vector size for the whole database and rejects other inserts.
+- `max_distance` is a distance, not a similarity. NuclaDB's cosine score is
+  `1 - cosine_similarity`, so `0` is identical and a smaller `max_distance`
+  is stricter. The first version of the cache had this backwards; it was
+  caught by sending identical and different prompts to a live NuclaDB and
+  reading the scores back.
