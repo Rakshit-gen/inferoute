@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+- `least_latency` load balancing: peak-EWMA of time to first byte, weighted
+  by queued requests, picked by power of two choices.
+- `api_keys` entries can be objects with their own name, model allowlist,
+  rate limit, token budget and concurrency cap. Plain strings still work.
+  A key's limits apply even when the gateway-wide setting is off, and
+  reload on `SIGHUP`. Other models get `403 model_not_allowed`.
+- Admission queue: `queue_size` and `queue_timeout` let requests wait for a
+  slot past `max_concurrent_requests`, ordered by key `priority` and fair
+  between callers. Off by default.
+- `model_fallbacks`: serve another model while every backend for the
+  requested one is down. Marked with `X-Inferoute-Fallback`.
+- `"discover": "dns"` on a backend makes one backend per address its host
+  resolves to, re-resolved every `discovery_interval`, for Kubernetes
+  headless Services.
+- Admin API behind its own `admin_key`: `/admin/state`, drain and undrain a
+  backend (kept across reloads), and `/admin/reload` that reports errors.
+  `/v1/backends` also shows `drained` and `ejected`.
+- Helm chart: optional ServiceMonitor, PrometheusRule with six alerts,
+  and a Grafana dashboard ConfigMap for the sidecar, all under `metrics`.
+- An end-to-end test that runs the real binary (`-tags e2e`), and fuzz
+  tests for the usage meter, cache message parsing and cached-reply id
+  rewriting. CI runs both.
+- Fixed: a cached reply replayed with fresh ids lost whitespace other than
+  spaces and line breaks around its JSON (found by fuzzing).
+- OpenTelemetry tracing over OTLP/HTTP (`tracing.otlp_endpoint`). Requests
+  continue the caller's `traceparent`, each backend attempt is a child
+  span, and access logs carry the `trace_id`. The binary is about 6 MB
+  larger for it.
+- Go 1.26 is now required to build from source (the OpenTelemetry SDK
+  needs it).
+- Metrics for time to first byte, gaps between stream chunks, output tokens
+  per second and each backend's latency estimate.
+
 ## 0.2.0 (2026-12-01)
 
 Fixes from a production readiness review. Several defaults changed; read

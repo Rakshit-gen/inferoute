@@ -35,6 +35,22 @@ jobs:
           version: "~> v2"
           args: check
 
+  # Builds the real binary and drives it with a config file, signals and
+  # the admin API, then fuzzes the parsers that read untrusted bytes.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go test -tags e2e -race -run E2E -v ./cmd/inferouted
+      - name: fuzz
+        run: |
+          go test -run '^$' -fuzz '^FuzzMeterSplitAnywhere$' -fuzztime 20s ./internal/usage
+          go test -run '^$' -fuzz '^FuzzFreshIDs$' -fuzztime 20s ./internal/proxy
+          go test -run '^$' -fuzz '^FuzzParseMessages$' -fuzztime 20s ./internal/cache
+
   helm:
     runs-on: ubuntu-latest
     steps:
@@ -42,6 +58,12 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm lint deploy/helm/inferoute
       - run: helm template ci deploy/helm/inferoute > /dev/null
+      - name: monitoring templates
+        run: |
+          set="metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true,metrics.grafanaDashboard.enabled=true"
+          helm lint deploy/helm/inferoute --set "$set"
+          helm template ci deploy/helm/inferoute --set "$set" \
+            --show-only templates/dashboard.yaml | yq '.data["inferoute.json"]' | jq -e '.panels | length > 0'
 
   web:
     runs-on: ubuntu-latest

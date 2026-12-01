@@ -40,3 +40,24 @@ resources:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Prometheus Operator and Grafana integration, all off by default.
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    # With api_keys set, /metrics needs a key. Point at a Secret holding one.
+    bearerTokenSecret: {}
+    #  name: inferoute-keys
+    #  key: api-key
+  prometheusRule:
+    enabled: false
+    labels: {} # e.g. release: kube-prometheus-stack, to match the operator's ruleSelector
+    errorRatio: 0.05 # share of 5xx responses over 10 minutes
+    ttfbP95Seconds: 5 # p95 time to first byte, per model
+  # A ConfigMap the Grafana sidecar picks up (kube-prometheus-stack's
+  # default label is grafana_dashboard: "1").
+  grafanaDashboard:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"

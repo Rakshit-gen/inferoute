@@ -52,6 +52,7 @@ func main() {
 	warmup := flag.Duration("warmup", 3*time.Second, "warmup window (discarded)")
 	backendDelay := flag.Duration("backend-delay", 0, "artificial per-request latency at the mock backend")
 	affinity := flag.Bool("affinity", false, "run only the prefix-affinity benchmark")
+	latency := flag.Bool("latency", false, "run only the benchmark with one degraded backend")
 	convs := flag.Int("convs", 400, "conversations per strategy in the affinity benchmark")
 	flag.Parse()
 
@@ -60,6 +61,10 @@ func main() {
 
 	if *affinity {
 		affinityBench(ctx, *convs, *conns)
+		return
+	}
+	if *latency {
+		latencyBench(*conns, *warmup, *duration)
 		return
 	}
 
@@ -95,8 +100,8 @@ func main() {
 	gwURL := serve(proxyMux(h)) // no auth, no rate limit
 	authGate := apiauth.New([]string{"lt-secret-key"})
 	gwAuthURL := serve(proxyMux(authGate.Middleware(h)))
-	memRL := ratelimit.New(1e9, 1e9) // limit so high it never trips: measures middleware cost only
-	gwMemRLURL := serve(proxyMux(ratelimit.Middleware(memRL, h)))
+	never := ratelimit.Rate{RPS: 1e9, Burst: 1e9} // so high it never trips: measures middleware cost only
+	gwMemRLURL := serve(proxyMux(ratelimit.Middleware(ratelimit.New(), never, h)))
 
 	client := newClient(*conns)
 	authHdr := http.Header{"Authorization": {"Bearer lt-secret-key"}}
@@ -117,9 +122,9 @@ func main() {
 	}
 	if rdb := dialRedis(); rdb != nil {
 		rdb.Close()
-		redisRL, err := ratelimit.NewRedis(redisAddr(), 1e9, 1e9, 0)
+		redisRL, err := ratelimit.NewRedis(redisAddr(), 0)
 		must("connect redis limiter", err)
-		gwRedisRLURL := serve(proxyMux(ratelimit.Middleware(redisRL, h)))
+		gwRedisRLURL := serve(proxyMux(ratelimit.Middleware(redisRL, never, h)))
 		results = append(results, run("proxy: + rate limit (Redis, token bucket)", client, gwRedisRLURL, authHdr, *conns, *warmup, *duration))
 	} else {
 		fmt.Printf("(Redis not reachable at %s — skipping the shared rate-limit scenario)\n\n", redisAddr())

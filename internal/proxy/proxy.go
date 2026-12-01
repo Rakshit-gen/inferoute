@@ -22,7 +22,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/Rakshit-gen/inferoute/internal/admission"
 	"github.com/Rakshit-gen/inferoute/internal/apiauth"
 	"github.com/Rakshit-gen/inferoute/internal/apierr"
 	"github.com/Rakshit-gen/inferoute/internal/backend"
@@ -67,12 +75,15 @@ type Handler struct {
 
 	retries retryBudget // caps retries to a share of traffic
 
-	slots    chan struct{} // nil means no concurrency limit
-	stores   chan struct{} // limits concurrent background cache writes
+	admit    *admission.Queue // nil means no concurrency limit
+	stores   chan struct{}    // limits concurrent background cache writes
 	storesWG sync.WaitGroup
 
 	pool    atomic.Pointer[backend.Pool]
 	aliases atomic.Pointer[map[string]string] // requested model -> model backends actually serve
+	// fallbacks lists, per served model, the models to use instead while
+	// it has no healthy backend.
+	fallbacks atomic.Pointer[map[string][]string]
 }
 
 func New(pool *backend.Pool) *Handler {
@@ -100,16 +111,26 @@ func New(pool *backend.Pool) *Handler {
 	h.pool.Store(pool)
 	empty := map[string]string{}
 	h.aliases.Store(&empty)
+	h.fallbacks.Store(&map[string][]string{})
 	return h
 }
 
-// SetMaxConcurrent limits requests handled at once; n <= 0 removes the limit.
-// Call it before serving.
-func (h *Handler) SetMaxConcurrent(n int) {
-	h.slots = nil
+// SetMaxConcurrent limits requests handled at once to n, with up to
+// queueSize more waiting at most maxWait for a slot; n <= 0 removes the
+// limit. Call it before serving.
+func (h *Handler) SetMaxConcurrent(n, queueSize int, maxWait time.Duration) {
+	h.admit = nil
 	if n > 0 {
-		h.slots = make(chan struct{}, n)
+		h.admit = admission.New(n, queueSize, maxWait)
 	}
+}
+
+// Queued is how many requests are waiting for a slot.
+func (h *Handler) Queued() int {
+	if h.admit == nil {
+		return 0
+	}
+	return h.admit.Waiting()
 }
 
 // SetPool atomically swaps the backend pool a running Handler routes
@@ -122,6 +143,9 @@ func (h *Handler) CurrentPool() *backend.Pool { return h.pool.Load() }
 
 // SetAliases atomically swaps the requested-model -> served-model map.
 func (h *Handler) SetAliases(aliases map[string]string) { h.aliases.Store(&aliases) }
+
+// SetFallbacks replaces the model fallbacks; safe to call while serving.
+func (h *Handler) SetFallbacks(fallbacks map[string][]string) { h.fallbacks.Store(&fallbacks) }
 
 // Aliases returns the current requested-model -> served-model map, for
 // introspection.
@@ -164,24 +188,49 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.CallerKey != nil {
 		caller = h.CallerKey(r)
 	}
-	if h.slots != nil {
-		select {
-		case h.slots <- struct{}{}:
-			defer func() { <-h.slots }()
-		default:
-			metrics.Rejected.WithLabelValues("overloaded").Inc()
+	policy := apiauth.PolicyOf(r.Context())
+	budget := h.BudgetFor(policy)
+	if h.Budget == nil {
+		budget = 0
+	}
+	if h.admit != nil {
+		var priority int
+		if policy != nil {
+			priority = policy.Priority
+		}
+		queuedAt := time.Now()
+		release, err := h.admit.Acquire(r.Context(), caller, priority)
+		if err != nil {
+			reason := "overloaded"
+			switch {
+			case errors.Is(err, admission.ErrTimeout):
+				reason = "queue_timeout"
+			case errors.Is(err, admission.ErrShed):
+				reason = "queue_shed"
+			case r.Context().Err() != nil:
+				return // the client left while waiting
+			}
+			metrics.Rejected.WithLabelValues(reason).Inc()
 			w.Header().Set("Retry-After", "1")
 			apierr.Write(w, http.StatusServiceUnavailable, apierr.Server, "overloaded", "the gateway is at capacity")
 			return
 		}
+		defer release()
+		waited := time.Since(queuedAt)
+		metrics.QueueWait.Observe(waited.Seconds())
+		trace.SpanFromContext(r.Context()).SetAttributes(attribute.Float64("inferoute.queue_wait_ms", float64(waited.Microseconds())/1000))
 	}
-	if !h.perCaller.acquire(caller) {
+	maxInflight := h.perCaller.max
+	if policy != nil && policy.MaxConcurrent > 0 {
+		maxInflight = policy.MaxConcurrent
+	}
+	if !h.perCaller.acquire(caller, maxInflight) {
 		metrics.Rejected.WithLabelValues("caller_concurrency").Inc()
 		w.Header().Set("Retry-After", "1")
 		apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_concurrent_requests", "too many requests in flight for this caller")
 		return
 	}
-	defer h.perCaller.release(caller)
+	defer h.perCaller.release(caller, maxInflight)
 
 	var parsed struct {
 		Model               string          `json:"model"`
@@ -206,7 +255,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// the client asked for.
 		body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
 	}
-	if (h.StreamUsage || h.Budget != nil) && parsed.Stream && !parsed.StreamOptions.IncludeUsage {
+	if (h.StreamUsage || budget > 0) && parsed.Stream && !parsed.StreamOptions.IncludeUsage {
 		// A budget needs every stream metered, so it turns this on too.
 		body = setField(body, func(f map[string]json.RawMessage) {
 			var opts map[string]json.RawMessage
@@ -218,13 +267,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f["stream_options"], _ = json.Marshal(opts)
 		})
 	}
+	if !policy.AllowsModel(model) {
+		metrics.Rejected.WithLabelValues("model_not_allowed").Inc()
+		apierr.Write(w, http.StatusForbidden, apierr.Permission, "model_not_allowed", "this API key may not use model "+strconv.Quote(parsed.Model))
+		return
+	}
 	pool := h.pool.Load()
 	if !pool.Serves(model) {
 		metrics.RequestsTotal.WithLabelValues("unknown", "none", "404").Inc()
 		apierr.Write(w, http.StatusNotFound, apierr.InvalidRequest, "model_not_found", "no backend serves this model")
 		return
 	}
+	if fbs := (*h.fallbacks.Load())[model]; len(fbs) > 0 && !pool.HealthyFor(model) {
+		for _, fb := range fbs {
+			if policy.AllowsModel(fb) && pool.HealthyFor(fb) {
+				metrics.Fallbacks.WithLabelValues(model, fb).Inc()
+				w.Header().Set("X-Inferoute-Fallback", model+" -> "+fb)
+				trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("inferoute.fallback_from", model))
+				model = fb
+				body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
+				break
+			}
+		}
+	}
 	defer metrics.ObserveDuration(model, start)
+	span := trace.SpanFromContext(r.Context())
+	span.SetAttributes(attribute.String("gen_ai.request.model", model), attribute.Bool("gen_ai.request.stream", parsed.Stream))
 
 	var prefixes []uint64
 	var anchor int
@@ -268,14 +336,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	promptEstimate := usage.EstimateTokens(int64(len(parsed.Messages) + len(parsed.Prompt) + len(parsed.Input)))
 	var charge int64   // what the request is settled at; 0 unless a backend did work
 	var reserved int64 // the up-front charge, kept when the real cost is unknowable
-	if h.Budget != nil {
+	if budget > 0 {
 		completion := h.DefaultReserve
 		if parsed.MaxCompletionTokens != nil {
 			completion = *parsed.MaxCompletionTokens
 		} else if parsed.MaxTokens != nil {
 			completion = *parsed.MaxTokens
 		}
-		resv, ok, err := h.Budget.Reserve(caller, promptEstimate+max(0, completion), h.BudgetTokens)
+		resv, ok, err := h.Budget.Reserve(caller, promptEstimate+max(0, completion), budget)
 		if err != nil {
 			metrics.Rejected.WithLabelValues("token_budget_unavailable").Inc()
 			w.Header().Set("Retry-After", "1")
@@ -316,7 +384,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		tried = append(tried, b)
-		res := h.forward(w, r, b, body, cacheable)
+		res := h.forward(w, r, model, b, body, cacheable, budget > 0)
 		release()
 		if res.wrote {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, strconv.Itoa(res.status)).Inc()
@@ -470,9 +538,15 @@ func (h *Handler) recordUsage(r *http.Request, model, backendName string, res ou
 		return promptEstimate + completion
 	}
 	label := "anonymous"
-	if id := apiauth.Identity(r.Context()); id != "" {
+	if p := apiauth.PolicyOf(r.Context()); p != nil && p.Name != "" {
+		label = p.Name
+	} else if id := apiauth.Identity(r.Context()); id != "" {
 		label = id[:12]
 	}
+	trace.SpanFromContext(r.Context()).SetAttributes(
+		attribute.Int64("gen_ai.usage.input_tokens", res.tokens.Prompt),
+		attribute.Int64("gen_ai.usage.output_tokens", res.tokens.Completion),
+	)
 	metrics.Tokens.WithLabelValues(model, backendName, label, "prompt").Add(float64(res.tokens.Prompt))
 	metrics.Tokens.WithLabelValues(model, backendName, label, "completion").Add(float64(res.tokens.Completion))
 	return res.tokens.Prompt + res.tokens.Completion
@@ -620,8 +694,11 @@ func freshIDs(body []byte) []byte {
 		if isSSE {
 			out.WriteString("data: ")
 		}
+		// Keep the whitespace TrimSpace took, line ending included.
+		lead := len(data) - len(bytes.TrimLeftFunc(data, unicode.IsSpace))
+		out.Write(data[:lead])
 		out.Write(b)
-		out.Write(data[len(bytes.TrimRight(data, " \r\n")):]) // keep the line ending
+		out.Write(data[lead+len(trimmed):])
 	}
 	return out.Bytes()
 }
@@ -684,13 +761,34 @@ func retryable(status int) bool {
 // is set in the result, nothing has reached the client and the caller can
 // retry another backend. When tee is true, the response body (including an
 // SSE stream, verbatim) is also captured for the cache.
-func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Backend, body []byte, tee bool) (res outcome) {
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, b *backend.Backend, body []byte, tee, metered bool) (res outcome) {
 	outURL := b.URL.JoinPath(b.PathPrefix, r.URL.EscapedPath())
 	outURL.RawQuery = r.URL.RawQuery
 
 	// One watchdog cancels the attempt: first if headers take too long, then
 	// whenever the stream goes quiet.
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, span := tracer.Start(r.Context(), operation(r.URL.Path)+" "+model, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
+		attribute.String("gen_ai.request.model", model),
+		attribute.String("inferoute.backend", b.Name),
+		attribute.String("server.address", b.URL.Hostname()),
+	))
+	defer func() {
+		if res.status != 0 {
+			span.SetAttributes(attribute.Int("http.response.status_code", res.status))
+		}
+		switch {
+		case res.timedOut:
+			span.SetStatus(codes.Error, "upstream timeout")
+		case res.broken:
+			span.SetStatus(codes.Error, "stream broken")
+		case !res.wrote && !res.sent:
+			span.SetStatus(codes.Error, "backend refused")
+		case res.status >= 500:
+			span.SetStatus(codes.Error, http.StatusText(res.status))
+		}
+		span.End()
+	}()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var fired, wroteRequest atomic.Bool
 	watchdog := time.AfterFunc(h.UpstreamTimeout, func() { fired.Store(true); cancel() })
@@ -704,18 +802,23 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 		return outcome{}
 	}
 	req.Header = upstreamHeaders(r.Header)
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	if b.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+b.APIKey)
 	}
-	if tee || h.Budget != nil {
+	if tee || metered {
 		// Cached bytes must be replayable to anyone, and a compressed body
 		// can't be metered, which would let a caller dodge the budget.
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 
+	sentAt := time.Now()
 	resp, err := h.Client.Do(req)
 	if err != nil {
 		if wroteRequest.Load() {
+			if fired.Load() {
+				b.ObserveLatency(time.Since(sentAt)) // a hung backend must not look fast
+			}
 			return outcome{sent: true, timedOut: fired.Load()}
 		}
 		return outcome{} // no connection, or it broke before the request was sent
@@ -748,12 +851,36 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 		}
 	}()
 
+	stream := strings.HasPrefix(ct, "text/event-stream")
+	var firstAt, lastAt time.Time
+	defer func() {
+		// Tokens per second only means something for a stream that finished
+		// and reported usage; a JSON body arrives all at once.
+		if stream && res.metered && !res.truncated && res.tokens.Completion > 0 {
+			if gen := lastAt.Sub(firstAt).Seconds(); gen > 0 {
+				metrics.OutputTokensPerSecond.WithLabelValues(model, b.Name).Observe(float64(res.tokens.Completion) / gen)
+			}
+		}
+	}()
+
 	flusher, canFlush := w.(http.Flusher)
 	rbuf := make([]byte, 4096)
 	for {
 		watchdog.Reset(h.StreamIdleTimeout)
 		n, readErr := resp.Body.Read(rbuf)
 		if n > 0 {
+			now := time.Now()
+			if firstAt.IsZero() {
+				firstAt = now
+				ttfb := now.Sub(sentAt)
+				if resp.StatusCode < 500 { // a fast error is not a fast backend
+					b.ObserveLatency(ttfb)
+				}
+				metrics.TimeToFirstByte.WithLabelValues(model, b.Name, strconv.FormatBool(stream)).Observe(ttfb.Seconds())
+			} else if stream {
+				metrics.StreamChunkGap.WithLabelValues(model).Observe(now.Sub(lastAt).Seconds())
+			}
+			lastAt = now
 			if meter != nil {
 				meter.Write(rbuf[:n])
 			}
@@ -784,6 +911,31 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 	}
 }
 
+// BudgetFor is the token budget that applies to a caller with policy p, or 0
+// for none.
+func (h *Handler) BudgetFor(p *apiauth.Policy) int64 {
+	if p != nil && p.BudgetTokens > 0 {
+		return p.BudgetTokens
+	}
+	return h.BudgetTokens
+}
+
+var tracer = otel.Tracer("github.com/Rakshit-gen/inferoute/internal/proxy")
+
+// operation names a proxied path the way OpenTelemetry's GenAI
+// conventions do, for span names.
+func operation(path string) string {
+	switch {
+	case strings.HasSuffix(path, "/chat/completions"):
+		return "chat"
+	case strings.HasSuffix(path, "/completions"):
+		return "text_completion"
+	case strings.HasSuffix(path, "/embeddings"):
+		return "embeddings"
+	}
+	return "request"
+}
+
 // callerLimit caps requests in flight per caller. Zero max means no cap.
 type callerLimit struct {
 	max      int
@@ -798,21 +950,26 @@ func (h *Handler) SetMaxConcurrentPerCaller(n int) {
 	h.perCaller = callerLimit{max: n, inflight: map[string]int{}}
 }
 
-func (l *callerLimit) acquire(caller string) bool {
-	if l.max <= 0 {
+// acquire takes a slot for caller under limit max, which is the gateway
+// setting or the caller's own.
+func (l *callerLimit) acquire(caller string, max int) bool {
+	if max <= 0 {
 		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.inflight[caller] >= l.max {
+	if l.inflight == nil {
+		l.inflight = map[string]int{}
+	}
+	if l.inflight[caller] >= max {
 		return false
 	}
 	l.inflight[caller]++
 	return true
 }
 
-func (l *callerLimit) release(caller string) {
-	if l.max <= 0 {
+func (l *callerLimit) release(caller string, max int) {
+	if max <= 0 {
 		return
 	}
 	l.mu.Lock()

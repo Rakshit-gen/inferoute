@@ -23,9 +23,15 @@ import (
 // gives an in-process (single-instance) implementation; NewRedis gives one
 // that shares state across gateway instances.
 type Allower interface {
-	Allow(key string) bool
-	// RetryAfter is how long a rejected caller should wait for a new token.
-	RetryAfter() time.Duration
+	// Allow takes a token from key's bucket, which refills at rps and holds
+	// burst. A key whose rate changes keeps its bucket at the new rate.
+	Allow(key string, rps float64, burst int) bool
+}
+
+// Rate is a token-bucket setting.
+type Rate struct {
+	RPS   float64
+	Burst int
 }
 
 // tokenInterval is the time one token takes to refill.
@@ -39,41 +45,38 @@ const sweepInterval = time.Minute
 type entry struct {
 	limiter *rate.Limiter
 	seen    time.Time
+	refill  time.Duration // time to refill the whole bucket
 }
 
+// Limiter is the in-process Allower.
 type Limiter struct {
-	rps   rate.Limit
-	burst int
-
 	mu       sync.Mutex
 	limiters map[string]*entry
 }
 
-func New(requestsPerSecond float64, burst int) *Limiter {
-	l := &Limiter{
-		rps:      rate.Limit(requestsPerSecond),
-		burst:    burst,
-		limiters: make(map[string]*entry),
-	}
+func New() *Limiter {
+	l := &Limiter{limiters: make(map[string]*entry)}
 	go l.sweepLoop()
 	return l
 }
 
-func (l *Limiter) Allow(key string) bool {
+func (l *Limiter) Allow(key string, rps float64, burst int) bool {
+	now := time.Now()
 	l.mu.Lock()
 	e, ok := l.limiters[key]
 	if !ok {
-		e = &entry{limiter: rate.NewLimiter(l.rps, l.burst)}
+		e = &entry{limiter: rate.NewLimiter(rate.Limit(rps), burst)}
 		l.limiters[key] = e
+	} else if e.limiter.Limit() != rate.Limit(rps) || e.limiter.Burst() != burst {
+		e.limiter.SetLimitAt(now, rate.Limit(rps))
+		e.limiter.SetBurstAt(now, burst)
 	}
-	e.seen = time.Now()
+	e.seen = now
+	e.refill = time.Duration(burst) * tokenInterval(rps)
 	rl := e.limiter
 	l.mu.Unlock()
-	return rl.Allow()
+	return rl.AllowN(now, 1)
 }
-
-// RetryAfter implements Allower.
-func (l *Limiter) RetryAfter() time.Duration { return tokenInterval(float64(l.rps)) }
 
 func (l *Limiter) sweepLoop() {
 	ticker := time.NewTicker(sweepInterval)
@@ -86,11 +89,10 @@ func (l *Limiter) sweepLoop() {
 // sweep removes limiters idle long enough to have refilled completely: a
 // full bucket behaves exactly like a newly created one.
 func (l *Limiter) sweep(now time.Time) {
-	cutoff := now.Add(-time.Duration(l.burst) * l.RetryAfter())
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for key, e := range l.limiters {
-		if e.seen.Before(cutoff) {
+		if e.seen.Before(now.Add(-e.refill)) {
 			delete(l.limiters, key)
 		}
 	}
@@ -98,17 +100,23 @@ func (l *Limiter) sweep(now time.Time) {
 
 // Middleware rejects requests over the per-key rate with 429. Callers the
 // API-key gate verified are limited per key; everyone else per remote IP.
-func Middleware(l Allower, next http.Handler) http.Handler {
-	return MiddlewareBehind(l, nil, next)
+// def applies to callers whose key sets no rate of its own; a zero def
+// leaves them unlimited.
+func Middleware(l Allower, def Rate, next http.Handler) http.Handler {
+	return MiddlewareBehind(l, def, nil, next)
 }
 
 // MiddlewareBehind is Middleware for a gateway running behind the proxies in
 // trusted, whose X-Forwarded-For entries it believes.
-func MiddlewareBehind(l Allower, trusted []netip.Prefix, next http.Handler) http.Handler {
+func MiddlewareBehind(l Allower, def Rate, trusted []netip.Prefix, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !l.Allow(CallerKey(r, trusted)) {
+		rt := def
+		if p := apiauth.PolicyOf(r.Context()); p != nil && p.RPS > 0 {
+			rt = Rate{p.RPS, p.Burst}
+		}
+		if rt.RPS > 0 && !l.Allow(CallerKey(r, trusted), rt.RPS, max(rt.Burst, 1)) {
 			metrics.Rejected.WithLabelValues("rate_limited").Inc()
-			secs := int(math.Ceil(l.RetryAfter().Seconds()))
+			secs := int(math.Ceil(tokenInterval(rt.RPS).Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 			apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "rate_limit_exceeded", "rate limit exceeded")
 			return

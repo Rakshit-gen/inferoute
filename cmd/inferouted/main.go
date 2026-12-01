@@ -62,15 +62,31 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := buildPool(ctx, cfg, nil)
+	shutdownTracing, err := setupTracing(ctx, cfg.Tracing)
+	if err != nil {
+		log.Fatalf("inferouted: tracing: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownTracing(ctx)
+	}()
+	if cfg.Tracing.OTLPEndpoint != "" {
+		log.Printf("inferouted: exporting traces (sample ratio %.2f)", *cfg.Tracing.SampleRatio)
+	}
+
+	disc := newDiscoverer()
+	specs := disc.expand(ctx, cfg.Backends)
+	pool, err := buildPool(ctx, cfg, specs, nil)
 	if err != nil {
 		log.Fatalf("inferouted: %v", err)
 	}
 
 	h := proxy.New(pool)
 	h.SetAliases(cfg.ModelAliases)
+	h.SetFallbacks(cfg.ModelFallbacks)
 	h.MaxBodyBytes = cfg.MaxRequestBodyBytes
-	h.SetMaxConcurrent(cfg.MaxConcurrentRequests)
+	h.SetMaxConcurrent(cfg.MaxConcurrentRequests, cfg.QueueSize, time.Duration(cfg.QueueTimeout))
 	h.SetMaxConcurrentPerCaller(cfg.MaxConcurrentPerCaller)
 	h.SetProxyPaths(cfg.ProxyPaths)
 	trusted := cfg.TrustedProxies
@@ -103,7 +119,9 @@ func main() {
 	}
 
 	h.StreamUsage = cfg.Usage.StreamUsage
-	if cfg.Usage.BudgetTokens > 0 {
+	// The budget store and the rate limiter always exist, so a reload can
+	// give a key its own budget or rate; callers without one pass through.
+	{
 		window := time.Duration(cfg.Usage.BudgetWindow)
 		if cfg.Usage.RedisAddr != "" {
 			b, err := usage.NewRedis(cfg.Usage.RedisAddr, window, time.Duration(cfg.RedisTimeout))
@@ -117,54 +135,61 @@ func main() {
 		}
 		h.BudgetTokens = cfg.Usage.BudgetTokens
 		h.DefaultReserve = cfg.Usage.DefaultReserveTokens
-		log.Printf("inferouted: token budget of %d per caller every %s", cfg.Usage.BudgetTokens, window)
+		if cfg.Usage.BudgetTokens > 0 {
+			log.Printf("inferouted: token budget of %d per caller every %s", cfg.Usage.BudgetTokens, window)
+		}
 	}
 
 	var handler http.Handler = h
-	if cfg.RateLimit.Enabled {
+	{
+		var def ratelimit.Rate
+		if cfg.RateLimit.Enabled {
+			def = ratelimit.Rate{RPS: cfg.RateLimit.RequestsPerSecond, Burst: cfg.RateLimit.Burst}
+		}
 		var limiter ratelimit.Allower
 		if cfg.RateLimit.RedisAddr != "" {
-			limiter, err = ratelimit.NewRedis(cfg.RateLimit.RedisAddr, cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst, time.Duration(cfg.RedisTimeout))
+			limiter, err = ratelimit.NewRedis(cfg.RateLimit.RedisAddr, time.Duration(cfg.RedisTimeout))
 			if err != nil {
 				log.Fatalf("inferouted: %v", err)
 			}
-			log.Printf("inferouted: rate limiting enabled at %.1f req/s, burst %d, per API key, shared via redis", cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
 		} else {
-			limiter = ratelimit.New(cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
-			log.Printf("inferouted: rate limiting enabled at %.1f req/s, burst %d, per API key", cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
+			limiter = ratelimit.New()
 		}
-		handler = ratelimit.MiddlewareBehind(limiter, cfg.TrustedProxies, h)
+		if cfg.RateLimit.Enabled {
+			log.Printf("inferouted: rate limiting at %.1f req/s, burst %d (shared via redis: %t)", def.RPS, def.Burst, cfg.RateLimit.RedisAddr != "")
+		}
+		handler = ratelimit.MiddlewareBehind(limiter, def, cfg.TrustedProxies, h)
 	}
 
-	gate := apiauth.New(cfg.APIKeys)
+	gate := apiauth.New(nil)
+	gate.SetKeys(gateKeys(cfg))
 	gate.ClientIP = func(r *http.Request) string { return ratelimit.ClientIP(r, trusted) }
 	if gate.Required() {
 		log.Printf("inferouted: API-key auth enabled (%d key(s))", len(cfg.APIKeys))
 	}
 
+	metrics.RegisterQueue(h.Queued)
 	metrics.RegisterBackends(func() []metrics.BackendState {
 		var out []metrics.BackendState
 		for _, s := range h.CurrentPool().Snapshot() {
-			out = append(out, metrics.BackendState{Name: s.Name, Up: s.Healthy, Inflight: s.Inflight})
+			out = append(out, metrics.BackendState{Name: s.Name, Up: s.Healthy, Inflight: s.Inflight, Latency: time.Duration(s.LatencyMS * float64(time.Millisecond))})
 		}
 		return out
 	})
 
-	a := &app{h: h, gate: gate, proxied: handler}
+	a := &app{h: h, gate: gate, proxied: handler, disc: disc, specs: specs, reloads: make(chan chan error)}
+	a.reloadedAt.Store(time.Now().Unix())
 	a.cfg.Store(cfg)
 
 	// A SIGHUP reloads backends, aliases, API keys and health settings from
 	// configPath without a restart. Rate limit and cache settings are not
 	// reloaded.
-	go func() {
-		for range hup {
-			if err := a.reload(ctx, *configPath, &stopHealthChecks); err != nil {
-				log.Printf("inferouted: reload: %v (keeping current config)", err)
-				continue
-			}
-			log.Printf("inferouted: reloaded config from %s", *configPath)
-		}
-	}()
+	// The same goroutine serves /admin/reload and re-resolves DNS-discovered
+	// backends, so pool swaps never race.
+	go a.run(ctx, *configPath, hup, time.Duration(cfg.DiscoveryInterval), &stopHealthChecks)
+	if cfg.AdminKey != "" {
+		log.Printf("inferouted: admin API enabled under /admin/")
+	}
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -213,7 +238,7 @@ func withCORS(h http.Handler, allowed []string) http.Handler {
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Inferoute-Cache, X-Inferoute-Backend, X-Request-Id, Retry-After")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Inferoute-Cache, X-Inferoute-Backend, X-Inferoute-Fallback, X-Request-Id, Retry-After")
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			w.Header().Add("Vary", "Access-Control-Request-Headers")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -224,4 +249,17 @@ func withCORS(h http.Handler, allowed []string) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// gateKeys turns the configured keys into the gate's form.
+func gateKeys(cfg *config.Config) []apiauth.Key {
+	out := make([]apiauth.Key, len(cfg.APIKeys))
+	for i, k := range cfg.APIKeys {
+		p := apiauth.Policy{Name: k.Name, Models: k.Models, BudgetTokens: k.BudgetTokens, MaxConcurrent: k.MaxConcurrent, Priority: k.Priority}
+		if k.RateLimit != nil {
+			p.RPS, p.Burst = k.RateLimit.RequestsPerSecond, k.RateLimit.Burst
+		}
+		out[i] = apiauth.Key{Token: k.Key, Policy: p}
+	}
+	return out
 }

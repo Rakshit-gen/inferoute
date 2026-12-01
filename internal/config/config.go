@@ -13,6 +13,7 @@ import (
 	"os"
 	urlpath "path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,6 +37,23 @@ type Backend struct {
 	// MaxConcurrent caps requests in flight to this backend; when it is full
 	// the request goes to another one. 0 means no cap.
 	MaxConcurrent int `json:"max_concurrent"`
+	// Discover "dns" makes the URL's host stand for every address it
+	// resolves to (a Kubernetes headless Service, say): one backend per
+	// address, re-resolved every discovery_interval. http only.
+	Discover string `json:"discover"`
+}
+
+// Tracing configures OpenTelemetry trace export.
+type Tracing struct {
+	// OTLPEndpoint is an OTLP/HTTP collector, e.g. http://collector:4318.
+	// Empty turns tracing off.
+	OTLPEndpoint string `json:"otlp_endpoint"`
+	// Headers go with every export, for collectors that need a key.
+	Headers map[string]string `json:"headers"`
+	// SampleRatio is the share of new traces kept; a trace the client
+	// started keeps the client's decision. Unset means 1.
+	SampleRatio *float64 `json:"sample_ratio"`
+	ServiceName string   `json:"service_name"`
 }
 
 // Duration is a time.Duration written in config as a string such as "10s".
@@ -55,6 +73,53 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 }
 
 func (d Duration) String() string { return time.Duration(d).String() }
+
+// APIKey is one accepted bearer token and the limits that apply to it. In
+// JSON it is either the key as a string or an object. Zero limits fall back
+// to the gateway-wide settings.
+type APIKey struct {
+	Key string `json:"key"`
+	// Name labels the key in metrics and logs instead of its fingerprint.
+	Name string `json:"name"`
+	// Models, when set, are the only models this key may use, matched after
+	// model_aliases are applied.
+	Models []string `json:"models"`
+	// RateLimit overrides rate_limit's requests_per_second and burst.
+	RateLimit *KeyRate `json:"rate_limit"`
+	// BudgetTokens overrides usage.budget_tokens.
+	BudgetTokens int64 `json:"budget_tokens"`
+	// MaxConcurrent overrides max_concurrent_per_caller.
+	MaxConcurrent int `json:"max_concurrent"`
+	// Priority orders this key's requests in the admission queue; higher
+	// goes first. Default 0.
+	Priority int `json:"priority"`
+}
+
+type KeyRate struct {
+	RequestsPerSecond float64 `json:"requests_per_second"`
+	Burst             int     `json:"burst"`
+}
+
+func (k *APIKey) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*k = APIKey{Key: s}
+		return nil
+	}
+	type plain APIKey // without this method, so decoding does not recurse
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*plain)(k))
+}
+
+// Keys returns the bare key strings.
+func (c *Config) Keys() []string {
+	out := make([]string, len(c.APIKeys))
+	for i, k := range c.APIKeys {
+		out[i] = k.Key
+	}
+	return out
+}
 
 type RateLimit struct {
 	Enabled           bool    `json:"enabled"`
@@ -127,22 +192,26 @@ type Config struct {
 	// LoadBalancing picks which backend serves each request among the
 	// healthy ones for a model: "round_robin" (default, even rotation),
 	// "least_pending" (fewest in-flight requests), "weighted" (random,
-	// biased by each backend's Weight), or "prefix_affinity" (the same
-	// conversation goes to the same backend, so its KV cache is reused).
+	// biased by each backend's Weight), "prefix_affinity" (the same
+	// conversation goes to the same backend, so its KV cache is reused), or
+	// "least_latency" (lowest recent time to first byte times queue depth).
 	LoadBalancing string `json:"load_balancing"`
 	// ModelAliases maps a requested model name to the model name backends
 	// actually serve, e.g. {"gpt-4": "llama3"} routes gpt-4 requests to
 	// whatever backend lists "llama3".
 	ModelAliases map[string]string `json:"model_aliases"`
+	// ModelFallbacks maps a served model to others to use, in order, when
+	// none of its backends is healthy. Reloaded on SIGHUP.
+	ModelFallbacks map[string][]string `json:"model_fallbacks"`
 	// CORSOrigins is the list of browser origins allowed to call the HTTP
 	// API (the dashboard at web/, plus the playground's POST). A single "*"
 	// entry allows any origin. Empty, the default, allows none.
 	CORSOrigins []string `json:"cors_origins"`
 	// APIKeys, when non-empty, is the allowlist of bearer tokens accepted on
-	// POST /v1/chat/completions — any other request gets 401. Empty (the
-	// default) leaves the proxy open, matching inferoute's default posture.
-	// Reloaded on SIGHUP alongside backends.
-	APIKeys []string `json:"api_keys"`
+	// /v1/ and /metrics; any other request gets 401. Each entry is a key
+	// string, or an object that also sets that key's limits. Empty (the
+	// default) leaves the proxy open. Reloaded on SIGHUP alongside backends.
+	APIKeys []APIKey `json:"api_keys"`
 	// ProxyPaths are the request paths forwarded to backends. Anything
 	// else under /v1/ gets 404. Defaults to chat completions, completions
 	// and embeddings.
@@ -157,9 +226,23 @@ type Config struct {
 	TLSKeyFile  string `json:"tls_key_file"`
 	// ShutdownTimeout is how long running requests get to finish on SIGTERM.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
-	// MaxConcurrentRequests sheds requests beyond this many with 503. 0
-	// disables the limit.
+	// MaxConcurrentRequests caps requests handled at once. Beyond it
+	// requests wait in a queue of QueueSize for up to QueueTimeout, then
+	// get 503. 0 disables the limit.
 	MaxConcurrentRequests int `json:"max_concurrent_requests"`
+	// QueueSize is how many requests may wait for a slot. 0 refuses them
+	// at once.
+	QueueSize int `json:"queue_size"`
+	// QueueTimeout is the longest a request waits for a slot.
+	QueueTimeout Duration `json:"queue_timeout"`
+	// AdminKey enables /admin/ (drain, reload, state) for callers that
+	// send it as a bearer token. Empty leaves /admin/ off. It is separate
+	// from api_keys so client keys cannot drain backends.
+	AdminKey string  `json:"admin_key"`
+	Tracing  Tracing `json:"tracing"`
+	// DiscoveryInterval is how often DNS-discovered backends are
+	// re-resolved.
+	DiscoveryInterval Duration `json:"discovery_interval"`
 	// MaxConcurrentPerCaller caps requests in flight for one caller (API
 	// key, or client IP without keys); more get 429. 0 disables the cap.
 	MaxConcurrentPerCaller int `json:"max_concurrent_per_caller"`
@@ -230,9 +313,17 @@ func (c *Config) expandSecrets() (err error) {
 		}
 	}
 	for i := range c.APIKeys {
-		if c.APIKeys[i], err = expandSecret(c.APIKeys[i]); err != nil {
+		if c.APIKeys[i].Key, err = expandSecret(c.APIKeys[i].Key); err != nil {
 			return fmt.Errorf("api_keys[%d]: %w", i, err)
 		}
+	}
+	for k, v := range c.Tracing.Headers {
+		if c.Tracing.Headers[k], err = expandSecret(v); err != nil {
+			return fmt.Errorf("tracing.headers[%s]: %w", k, err)
+		}
+	}
+	if c.AdminKey, err = expandSecret(c.AdminKey); err != nil {
+		return fmt.Errorf("admin_key: %w", err)
 	}
 	if c.RateLimit.RedisAddr, err = expandSecret(c.RateLimit.RedisAddr); err != nil {
 		return fmt.Errorf("rate_limit.redis_addr: %w", err)
@@ -264,6 +355,8 @@ func Load(path string) (*Config, error) {
 		RedisTimeout:          Duration(250 * time.Millisecond),
 		MaxRequestBodyBytes:   16 << 20,
 		MaxConcurrentRequests: 1024,
+		QueueTimeout:          Duration(10 * time.Second),
+		DiscoveryInterval:     Duration(10 * time.Second),
 		ShutdownTimeout:       Duration(30 * time.Second),
 		UpstreamTimeout:       Duration(5 * time.Minute),
 		StreamIdleTimeout:     Duration(2 * time.Minute),
@@ -283,9 +376,9 @@ func Load(path string) (*Config, error) {
 		cfg.LoadBalancing = "round_robin"
 	}
 	switch cfg.LoadBalancing {
-	case "round_robin", "least_pending", "weighted", "prefix_affinity":
+	case "round_robin", "least_pending", "weighted", "prefix_affinity", "least_latency":
 	default:
-		return nil, fmt.Errorf("config %s: unknown load_balancing %q (want round_robin, least_pending, weighted, or prefix_affinity)", path, cfg.LoadBalancing)
+		return nil, fmt.Errorf("config %s: unknown load_balancing %q (want round_robin, least_pending, weighted, prefix_affinity, or least_latency)", path, cfg.LoadBalancing)
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":8081"
@@ -301,6 +394,33 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
+	}
+	if cfg.Tracing.OTLPEndpoint != "" {
+		if err := checkHTTPURL(cfg.Tracing.OTLPEndpoint); err != nil {
+			return nil, fmt.Errorf("config %s: tracing.otlp_endpoint: %w", path, err)
+		}
+	}
+	if cfg.Tracing.SampleRatio == nil {
+		one := 1.0
+		cfg.Tracing.SampleRatio = &one
+	}
+	if r := *cfg.Tracing.SampleRatio; r < 0 || r > 1 {
+		return nil, fmt.Errorf("config %s: tracing.sample_ratio must be between 0 and 1", path)
+	}
+	if cfg.Tracing.ServiceName == "" {
+		cfg.Tracing.ServiceName = "inferoute"
+	}
+	if cfg.AdminKey != "" && len(cfg.AdminKey) < 16 {
+		return nil, fmt.Errorf("config %s: admin_key must be at least 16 characters", path)
+	}
+	if slices.ContainsFunc(cfg.APIKeys, func(k APIKey) bool { return cfg.AdminKey != "" && k.Key == cfg.AdminKey }) {
+		return nil, fmt.Errorf("config %s: admin_key must not also be an api_keys entry", path)
+	}
+	if cfg.DiscoveryInterval <= 0 {
+		return nil, fmt.Errorf("config %s: discovery_interval must be positive", path)
+	}
+	if cfg.QueueSize < 0 || cfg.QueueTimeout <= 0 {
+		return nil, fmt.Errorf("config %s: queue_size must not be negative and queue_timeout must be positive", path)
 	}
 	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
 		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)
@@ -358,11 +478,37 @@ func Load(path string) (*Config, error) {
 		if b.MaxConcurrent < 0 {
 			return nil, fmt.Errorf("config %s: backend %s max_concurrent must not be negative", path, b.Name)
 		}
+		switch b.Discover {
+		case "":
+		case "dns":
+			// An address in place of the name would fail TLS checks, and
+			// a literal IP has nothing to discover.
+			u, _ := url.Parse(b.URL)
+			if _, err := netip.ParseAddr(u.Hostname()); u.Scheme != "http" || err == nil {
+				return nil, fmt.Errorf("config %s: backend %s: discover \"dns\" needs an http:// URL with a host name", path, b.Name)
+			}
+		default:
+			return nil, fmt.Errorf("config %s: backend %s: unknown discover %q (want \"dns\")", path, b.Name, b.Discover)
+		}
 	}
 
+	names := map[string]bool{}
 	for i, k := range cfg.APIKeys {
-		if strings.TrimSpace(k) == "" {
-			return nil, fmt.Errorf("config %s: api_keys[%d] is empty", path, i)
+		where := fmt.Sprintf("api_keys[%d]", i)
+		if k.Name != "" {
+			where = fmt.Sprintf("api_keys[%d] (%s)", i, k.Name)
+			if names[k.Name] {
+				return nil, fmt.Errorf("config %s: %s: name is used by another key", path, where)
+			}
+			names[k.Name] = true
+		}
+		switch {
+		case strings.TrimSpace(k.Key) == "":
+			return nil, fmt.Errorf("config %s: %s: key is empty", path, where)
+		case k.BudgetTokens < 0, k.MaxConcurrent < 0:
+			return nil, fmt.Errorf("config %s: %s: limits must not be negative", path, where)
+		case k.RateLimit != nil && (k.RateLimit.RequestsPerSecond <= 0 || k.RateLimit.Burst < 1):
+			return nil, fmt.Errorf("config %s: %s: rate_limit needs requests_per_second > 0 and burst >= 1", path, where)
 		}
 	}
 
@@ -375,6 +521,23 @@ func Load(path string) (*Config, error) {
 	for alias, target := range cfg.ModelAliases {
 		if !served[target] {
 			return nil, fmt.Errorf("config %s: model_aliases[%q] points at %q, which no backend serves", path, alias, target)
+		}
+	}
+	for model, fbs := range cfg.ModelFallbacks {
+		if !served[model] {
+			return nil, fmt.Errorf("config %s: model_fallbacks has %q, which no backend serves (use the served name, not an alias)", path, model)
+		}
+		for _, fb := range fbs {
+			if !served[fb] || fb == model {
+				return nil, fmt.Errorf("config %s: model_fallbacks[%q] lists %q, which must be a different model a backend serves", path, model, fb)
+			}
+		}
+	}
+	for i, k := range cfg.APIKeys {
+		for _, m := range k.Models {
+			if !served[m] {
+				return nil, fmt.Errorf("config %s: api_keys[%d] allows model %q, which no backend serves (list the served name, not an alias)", path, i, m)
+			}
 		}
 	}
 

@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,7 @@ import (
 // Gate holds the current allowlist. It is safe for concurrent use and its
 // key set can be swapped at runtime (SIGHUP reload).
 type Gate struct {
-	keys atomic.Pointer[[][sha256.Size]byte]
+	keys atomic.Pointer[[]entry]
 	// ClientIP, if set, identifies clients so repeated bad keys from one
 	// address are refused with 429 for a while.
 	ClientIP func(*http.Request) string
@@ -44,19 +45,56 @@ const (
 	maxTracked    = 100_000 // addresses tracked before the table is reset
 )
 
+// Policy is what one key may do. Zero fields mean the gateway-wide setting.
+type Policy struct {
+	Name          string
+	Models        []string // allowed models after aliasing; empty allows all
+	RPS           float64
+	Burst         int
+	BudgetTokens  int64
+	MaxConcurrent int
+	Priority      int
+}
+
+// AllowsModel reports whether the policy permits model.
+func (p *Policy) AllowsModel(model string) bool {
+	return p == nil || len(p.Models) == 0 || slices.Contains(p.Models, model)
+}
+
+// Key is an accepted token and its policy.
+type Key struct {
+	Token  string
+	Policy Policy
+}
+
+type entry struct {
+	hash   [sha256.Size]byte
+	policy *Policy
+}
+
 func New(keys []string) *Gate {
 	g := &Gate{}
 	g.Set(keys)
 	return g
 }
 
-// Set replaces the allowlist.
+// Set replaces the allowlist with keys that carry no policy of their own.
 func (g *Gate) Set(keys []string) {
-	hashes := make([][sha256.Size]byte, len(keys))
+	ks := make([]Key, len(keys))
 	for i, k := range keys {
-		hashes[i] = sha256.Sum256([]byte(k))
+		ks[i] = Key{Token: k}
 	}
-	g.keys.Store(&hashes)
+	g.SetKeys(ks)
+}
+
+// SetKeys replaces the allowlist and its policies.
+func (g *Gate) SetKeys(keys []Key) {
+	entries := make([]entry, len(keys))
+	for i, k := range keys {
+		p := k.Policy
+		entries[i] = entry{hash: sha256.Sum256([]byte(k.Token)), policy: &p}
+	}
+	g.keys.Store(&entries)
 }
 
 // Required reports whether any key is configured (i.e. auth is enforced).
@@ -65,24 +103,48 @@ func (g *Gate) Required() bool { return len(*g.keys.Load()) > 0 }
 // Allowed reports whether presented matches a configured key. With no keys
 // configured, everything is allowed.
 func (g *Gate) Allowed(presented string) bool {
+	ok, _ := g.match(presented)
+	return ok
+}
+
+// match returns whether presented is accepted and, if it matched a key, that
+// key's policy.
+func (g *Gate) match(presented string) (bool, *Policy) {
 	keys := *g.keys.Load()
 	if len(keys) == 0 {
-		return true
+		return true, nil
 	}
 	if presented == "" {
-		return false
+		return false, nil
 	}
 	sum := sha256.Sum256([]byte(presented))
-	match := 0
+	found := -1
 	for i := range keys {
 		// Compare every key (no early return) so timing reveals nothing
 		// about which key matched.
-		match |= subtle.ConstantTimeCompare(keys[i][:], sum[:])
+		eq := subtle.ConstantTimeCompare(keys[i].hash[:], sum[:])
+		found = subtle.ConstantTimeSelect(eq, i, found)
 	}
-	return match == 1
+	if found < 0 {
+		return false, nil
+	}
+	return true, keys[found].policy
 }
 
 type identityKey struct{}
+type policyKey struct{}
+
+// PolicyOf returns the policy of the key this request was authenticated
+// with, or nil.
+func PolicyOf(ctx context.Context) *Policy {
+	p, _ := ctx.Value(policyKey{}).(*Policy)
+	return p
+}
+
+// WithPolicy records the caller's policy on ctx.
+func WithPolicy(ctx context.Context, p *Policy) context.Context {
+	return context.WithValue(ctx, policyKey{}, p)
+}
 
 // Fingerprint returns a stable one-way identifier for a credential, safe to
 // use in logs, cache scopes, and Redis keys.
@@ -120,7 +182,8 @@ func (g *Gate) Middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if !g.Allowed(token) {
+		ok, policy := g.match(token)
+		if !ok {
 			if ip != "" {
 				g.fail(ip)
 			}
@@ -130,7 +193,7 @@ func (g *Gate) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if g.Required() {
-			r = r.WithContext(WithIdentity(r.Context(), Fingerprint(token)))
+			r = r.WithContext(WithPolicy(WithIdentity(r.Context(), Fingerprint(token)), policy))
 			r.Header.Del("Authorization")
 		}
 		next.ServeHTTP(w, r)

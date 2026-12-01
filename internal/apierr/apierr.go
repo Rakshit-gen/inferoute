@@ -10,6 +10,7 @@ import (
 const (
 	InvalidRequest = "invalid_request_error"
 	Authentication = "authentication_error"
+	Permission     = "permission_error"
 	RateLimit      = "rate_limit_error"
 	Server         = "server_error"
 )

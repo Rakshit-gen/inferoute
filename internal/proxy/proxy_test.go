@@ -645,7 +645,7 @@ func TestShedsLoadAtCapacity(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	url := upstream(t, func(w http.ResponseWriter, r *http.Request) { close(entered); <-release })
 	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
-	h.SetMaxConcurrent(1)
+	h.SetMaxConcurrent(1, 0, 0)
 	done := make(chan struct{})
 	go func() { post(h, modelBody); close(done) }()
 	<-entered
@@ -959,5 +959,230 @@ func TestOnlyListedPathsAreForwarded(t *testing.T) {
 	}
 	if rec := post(h, modelBody); rec.Code != http.StatusOK {
 		t.Fatalf("listed path: status %d", rec.Code)
+	}
+}
+
+func TestLatencyIsMeasuredFromTheFirstByte(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		fmt.Fprint(w, `{"choices":[]}`)
+	}))
+	defer slow.Close()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+
+	pool, _ := backend.NewPool([]config.Backend{
+		{Name: "slow", URL: slow.URL, Models: []string{"m"}},
+		{Name: "failing", URL: failing.URL, Models: []string{"x"}},
+	}, backend.LeastLatency)
+	h := New(pool)
+	for _, model := range []string{"m", "x"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`"}`)))
+	}
+	snap := pool.Snapshot()
+	if snap[0].LatencyMS < 60 {
+		t.Fatalf("slow backend latency = %vms, want at least 60", snap[0].LatencyMS)
+	}
+	if snap[1].LatencyMS != 0 {
+		t.Fatalf("a 500 counted as a latency sample (%vms); fast errors must not look fast", snap[1].LatencyMS)
+	}
+}
+
+// withKeys puts h behind a gate holding keys, as inferouted does.
+func withKeys(h *Handler, keys ...apiauth.Key) http.Handler {
+	gate := apiauth.New(nil)
+	gate.SetKeys(keys)
+	h.CallerKey = func(r *http.Request) string { return "key:" + apiauth.Identity(r.Context()) }
+	return gate.Middleware(h)
+}
+
+func TestKeyModelAllowlistAppliesAfterAliases(t *testing.T) {
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) })
+	h := New(testPool(t,
+		config.Backend{Name: "small", URL: url, Models: []string{"llama-8b"}},
+		config.Backend{Name: "big", URL: url, Models: []string{"llama-70b"}},
+	))
+	h.SetAliases(map[string]string{"cheap": "llama-8b", "sneaky": "llama-70b"})
+	gw := withKeys(h, apiauth.Key{Token: "intern", Policy: apiauth.Policy{Models: []string{"llama-8b"}}})
+
+	for model, want := range map[string]int{"llama-8b": 200, "cheap": 200, "llama-70b": 403, "sneaky": 403} {
+		rec := post(gw, `{"model":"`+model+`"}`, "Authorization", "Bearer intern")
+		if rec.Code != want {
+			t.Errorf("%s: status %d, want %d (%s)", model, rec.Code, want, rec.Body)
+		}
+	}
+}
+
+func TestKeyBudgetOverridesTheDefault(t *testing.T) {
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"usage":{"prompt_tokens":40,"completion_tokens":10}}`)
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.Budget, h.BudgetTokens, h.DefaultReserve = usage.NewLocal(time.Hour), 0, 1
+	gw := withKeys(h,
+		apiauth.Key{Token: "free"},
+		apiauth.Key{Token: "capped", Policy: apiauth.Policy{Name: "capped", BudgetTokens: 60}},
+	)
+	named := metrics.Tokens.WithLabelValues("m", "a", "capped", "prompt")
+	before := testutil.ToFloat64(named)
+	for i := range 3 {
+		if rec := post(gw, modelBody, "Authorization", "Bearer free"); rec.Code != 200 {
+			t.Fatalf("key without a budget, request %d: %d", i, rec.Code)
+		}
+	}
+	codes := []int{}
+	for range 3 {
+		codes = append(codes, post(gw, modelBody, "Authorization", "Bearer capped").Code)
+	}
+	// 50 tokens used after the first; the second still fits under 60 when
+	// it starts, the third does not.
+	if codes[0] != 200 || codes[1] != 200 || codes[2] != http.StatusTooManyRequests {
+		t.Fatalf("capped key statuses %v, want [200 200 429]", codes)
+	}
+	if got := testutil.ToFloat64(named) - before; got != 80 {
+		t.Fatalf("tokens under the key's name = %v, want 80", got)
+	}
+}
+
+func TestKeyMaxConcurrentOverridesTheDefault(t *testing.T) {
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrentPerCaller(1)
+	gw := withKeys(h, apiauth.Key{Token: "batch", Policy: apiauth.Policy{MaxConcurrent: 2}})
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { post(gw, modelBody, "Authorization", "Bearer batch") })
+	}
+	<-entered
+	<-entered
+	third := post(gw, modelBody, "Authorization", "Bearer batch")
+	close(release)
+	wg.Wait()
+	if third.Code != http.StatusTooManyRequests {
+		t.Fatalf("third concurrent request: %d, want 429 at the key's cap of 2", third.Code)
+	}
+}
+
+func TestQueuedRequestRunsWhenASlotFrees(t *testing.T) {
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrent(1, 1, 5*time.Second)
+	first := make(chan int)
+	go func() { first <- post(h, modelBody).Code }()
+	<-entered
+	second := make(chan int)
+	go func() { second <- post(h, modelBody).Code }()
+	for h.Queued() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if third := post(h, modelBody); third.Code != http.StatusServiceUnavailable {
+		t.Fatalf("third with the queue full: %d", third.Code)
+	}
+	release <- struct{}{} // first finishes, second takes its slot
+	<-entered
+	close(release)
+	if a, b := <-first, <-second; a != 200 || b != 200 {
+		t.Fatalf("first %d, second %d; the queued request should have run", a, b)
+	}
+}
+
+func TestQueueGivesThePriorityKeyTheNextSlot(t *testing.T) {
+	entered, release := make(chan string, 4), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- r.Header.Get("X-Who")
+		<-release
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrent(1, 4, 5*time.Second)
+	gw := withKeys(h,
+		apiauth.Key{Token: "batch", Policy: apiauth.Policy{Priority: -1}},
+		apiauth.Key{Token: "user"},
+	)
+	var wg sync.WaitGroup
+	send := func(key string) {
+		wg.Go(func() { post(gw, modelBody, "Authorization", "Bearer "+key, "X-Who", key) })
+	}
+	send("batch")
+	<-entered
+	send("batch")
+	for h.Queued() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	send("user")
+	for h.Queued() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	release <- struct{}{}
+	if next := <-entered; next != "user" {
+		t.Fatalf("next slot went to %q, want the user key", next)
+	}
+	close(release)
+	wg.Wait()
+}
+
+// modelServer answers health checks with healthy, and echoes the model it
+// was asked for.
+func modelServer(t *testing.T, healthy bool) string {
+	return upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			if !healthy {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			return
+		}
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		fmt.Fprintf(w, `{"model":%q}`, req.Model)
+	})
+}
+
+func TestFallsBackWhenTheModelHasNoHealthyBackend(t *testing.T) {
+	pool := testPool(t,
+		config.Backend{Name: "big", URL: modelServer(t, false), Models: []string{"llama-70b"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"llama-8b"}},
+		config.Backend{Name: "tiny", URL: modelServer(t, true), Models: []string{"llama-1b"}},
+	)
+	pool.CheckAll(context.Background(), "/health")
+	h := New(pool)
+	h.SetFallbacks(map[string][]string{"llama-70b": {"llama-8b", "llama-1b"}})
+
+	rec := post(h, `{"model":"llama-70b"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"llama-8b"`) || rec.Header().Get("X-Inferoute-Fallback") != "llama-70b -> llama-8b" {
+		t.Fatalf("status %d, body %s, header %q", rec.Code, rec.Body, rec.Header().Get("X-Inferoute-Fallback"))
+	}
+
+	// A key that may not use the first fallback gets the next one.
+	gw := withKeys(h, apiauth.Key{Token: "k", Policy: apiauth.Policy{Models: []string{"llama-70b", "llama-1b"}}})
+	if rec := post(gw, `{"model":"llama-70b"}`, "Authorization", "Bearer k"); !strings.Contains(rec.Body.String(), `"llama-1b"`) {
+		t.Fatalf("restricted key got %d %s", rec.Code, rec.Body)
+	}
+	// One with no allowed fallback gets the usual 503.
+	gw = withKeys(h, apiauth.Key{Token: "k", Policy: apiauth.Policy{Models: []string{"llama-70b"}}})
+	if rec := post(gw, `{"model":"llama-70b"}`, "Authorization", "Bearer k"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("key without fallbacks: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestNoFallbackWhileTheModelIsHealthy(t *testing.T) {
+	pool := testPool(t,
+		config.Backend{Name: "big", URL: modelServer(t, true), Models: []string{"llama-70b"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"llama-8b"}},
+	)
+	pool.CheckAll(context.Background(), "/health")
+	h := New(pool)
+	h.SetFallbacks(map[string][]string{"llama-70b": {"llama-8b"}})
+	if rec := post(h, `{"model":"llama-70b"}`); !strings.Contains(rec.Body.String(), `"llama-70b"`) || rec.Header().Get("X-Inferoute-Fallback") != "" {
+		t.Fatalf("healthy model fell back: %s", rec.Body)
 	}
 }

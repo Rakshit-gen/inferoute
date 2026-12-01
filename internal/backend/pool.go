@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ const (
 	LeastPending   = "least_pending"
 	Weighted       = "weighted"
 	PrefixAffinity = "prefix_affinity"
+	LeastLatency   = "least_latency"
 )
 
 // Errors returned by Next. They are wrapped with the model name.
@@ -60,8 +62,10 @@ type state struct {
 	probeFails   atomic.Int32 // consecutive failed health checks
 	failures     atomic.Int32 // consecutive failed requests
 	ejectedUntil atomic.Int64 // unix nanos; no traffic before this time
+	drained      atomic.Bool  // an operator took it out of rotation
 
 	prefixes prefixMemory // prefix_affinity: what this backend was recently sent
+	latency  peakEWMA     // least_latency: recent time to first byte
 }
 
 // Inherit gives each backend in p the runtime state of the backend in old
@@ -85,7 +89,22 @@ const ejectCooldown = 15 * time.Second
 // Healthy reports whether the backend passes health checks and is not
 // serving an ejection.
 func (b *Backend) Healthy() bool {
-	return b.healthy.Load() && time.Now().UnixNano() >= b.ejectedUntil.Load()
+	return b.healthy.Load() && !b.drained.Load() && time.Now().UnixNano() >= b.ejectedUntil.Load()
+}
+
+// SetDrained takes every backend called name out of rotation (or puts it
+// back), along with those DNS discovery made from it ("name/address").
+// Requests in flight finish. It returns the names it matched; the setting
+// carries over reloads.
+func (p *Pool) SetDrained(name string, drained bool) []string {
+	var matched []string
+	for _, b := range p.all {
+		if b.Name == name || strings.HasPrefix(b.Name, name+"/") {
+			b.drained.Store(drained)
+			matched = append(matched, b.Name)
+		}
+	}
+	return matched
 }
 
 type Pool struct {
@@ -101,8 +120,8 @@ type Pool struct {
 }
 
 // NewPool builds a pool from specs. strategy is one of RoundRobin (the
-// default when empty or unrecognised), LeastPending, Weighted, or
-// PrefixAffinity.
+// default when empty or unrecognised), LeastPending, Weighted,
+// PrefixAffinity, or LeastLatency.
 func NewPool(specs []config.Backend, strategy ...string) (*Pool, error) {
 	p := &Pool{
 		HealthTimeout: 2 * time.Second,
@@ -114,7 +133,7 @@ func NewPool(specs []config.Backend, strategy ...string) (*Pool, error) {
 	}
 	if len(strategy) > 0 {
 		switch strategy[0] {
-		case LeastPending, Weighted, PrefixAffinity:
+		case LeastPending, Weighted, PrefixAffinity, LeastLatency:
 			p.strategy = strategy[0]
 		}
 	}
@@ -180,6 +199,8 @@ func (p *Pool) NextFor(model string, prefixes []uint64, anchor int, exclude ...*
 			b = pickLeastPending(candidates, p.counters[model].Add(1))
 		case Weighted:
 			b = pickWeighted(candidates)
+		case LeastLatency:
+			b = pickLeastLatency(candidates)
 		case PrefixAffinity:
 			if len(prefixes) > 0 {
 				b = pickByPrefix(candidates, prefixes, anchor)
@@ -495,6 +516,11 @@ func (p *Pool) AnyHealthy() bool { return slices.ContainsFunc(p.all, (*Backend).
 // Serves reports whether any backend is configured for model.
 func (p *Pool) Serves(model string) bool { return len(p.byModel[model]) > 0 }
 
+// HealthyFor reports whether any backend serving model can take traffic.
+func (p *Pool) HealthyFor(model string) bool {
+	return slices.ContainsFunc(p.byModel[model], (*Backend).Healthy)
+}
+
 // Models returns every model name any backend in the pool serves, sorted
 // and de-duplicated. Backs the OpenAI-compatible GET /v1/models.
 func (p *Pool) Models() []string {
@@ -514,6 +540,11 @@ type Status struct {
 	Healthy bool     `json:"healthy"`
 	// Inflight is the number of requests currently being proxied.
 	Inflight int64 `json:"inflight"`
+	// LatencyMS is the peak-EWMA time to first byte, 0 before any sample.
+	LatencyMS float64 `json:"latency_ms"`
+	// Drained is set by an operator; Ejected after failed requests.
+	Drained bool `json:"drained"`
+	Ejected bool `json:"ejected"`
 }
 
 // Snapshot returns the current health of every backend in the pool.
@@ -522,7 +553,12 @@ func (p *Pool) Snapshot() []Status {
 	for i, b := range p.all {
 		safe := *b.URL
 		safe.User, safe.RawQuery = nil, ""
-		out[i] = Status{Name: b.Name, URL: safe.String(), Models: b.Models, Healthy: b.Healthy(), Inflight: b.inflight.Load()}
+		out[i] = Status{
+			Name: b.Name, URL: safe.String(), Models: b.Models, Healthy: b.Healthy(), Inflight: b.inflight.Load(),
+			LatencyMS: float64(b.LatencyEstimate().Microseconds()) / 1000,
+			Drained:   b.drained.Load(),
+			Ejected:   time.Now().UnixNano() < b.ejectedUntil.Load(),
+		}
 	}
 	return out
 }

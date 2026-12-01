@@ -82,7 +82,7 @@ const concepts: [string, React.ReactNode][] = [
   ],
   [
     'Load balancing',
-    'The rule for picking among a model\'s healthy backends, set by "load_balancing" in the config. round_robin (default) spreads requests evenly, one after another. least_pending sends each request to the backend with the fewest in-flight right now. weighted picks at random, biased by each backend\'s "weight". prefix_affinity sends a chat request to the backend that already served the longest part of its conversation, so the engine\'s prefix cache is reused, unless that backend is running more than 1.25x the average load.',
+    'The rule for picking among a model\'s healthy backends, set by "load_balancing" in the config. round_robin (default) spreads requests evenly, one after another. least_pending sends each request to the backend with the fewest in-flight right now. weighted picks at random, biased by each backend\'s "weight". prefix_affinity sends a chat request to the backend that already served the longest part of its conversation, so the engine\'s prefix cache is reused, unless that backend is running more than 1.25x the average load. least_latency compares two random backends by their recent time to first byte times the requests queued there, and takes the cheaper one.',
   ],
   [
     'Failover',
@@ -114,11 +114,15 @@ const configFields: [string, React.ReactNode][] = [
   ],
   [
     'backends (required)',
-    'The list of servers to route to. Each entry is { name, url, models, path_prefix?, api_key?, weight? }. "models" is the list of model names that server can handle; two backends listing the same model get load-balanced between. "path_prefix" is prepended to the forwarded path for servers that mount their API under a prefix (Groq serves its OpenAI-compatible API under "/openai", so path_prefix ":/openai" turns "/v1/chat/completions" into "/openai/v1/chat/completions"). "api_key" is sent as that backend\'s Authorization header, overriding whatever the caller sent, so you can put a paid provider behind inferoute without callers knowing the key. "weight" (default 1) biases the "weighted" load-balancing strategy toward bigger boxes.',
+    'The list of servers to route to. Each entry is { name, url, models, path_prefix?, api_key?, weight? }. "models" is the list of model names that server can handle; two backends listing the same model get load-balanced between. "path_prefix" is prepended to the forwarded path for servers that mount their API under a prefix (Groq serves its OpenAI-compatible API under "/openai", so path_prefix "/openai" turns "/v1/chat/completions" into "/openai/v1/chat/completions"). "api_key" is sent as that backend\'s Authorization header, overriding whatever the caller sent, so you can put a paid provider behind inferoute without callers knowing the key. "weight" (default 1) biases the "weighted" load-balancing strategy toward bigger boxes.',
+  ],
+  [
+    'backends[].discover, discovery_interval',
+    '"dns" makes one backend per address the URL\'s host name resolves to, named "name/address", so pods behind a Kubernetes headless Service join and leave the pool as they scale. Re-resolved every discovery_interval (default 10s); a failed lookup keeps the last answer. http:// URLs only, since a TLS certificate would not match an address.',
   ],
   [
     'load_balancing',
-    'How to pick among a model\'s healthy backends: "round_robin" (default, even rotation), "least_pending" (fewest in-flight requests, best when request durations vary), "weighted" (random, biased by each backend\'s "weight"), or "prefix_affinity" (the backend that already served the longest part of the conversation, for engines with prefix caching).',
+    'How to pick among a model\'s healthy backends: "round_robin" (default, even rotation), "least_pending" (fewest in-flight requests, best when request durations vary), "weighted" (random, biased by each backend\'s "weight"), "prefix_affinity" (the backend that already served the longest part of the conversation, for engines with prefix caching), or "least_latency" (lowest recent time to first byte times queue depth, for fleets where some backends are slower).',
   ],
   ['rate_limit.enabled', 'Turn per-key rate limiting on or off. Off by default.'],
   [
@@ -175,16 +179,32 @@ const configFields: [string, React.ReactNode][] = [
     'Maps a requested model name onto one your backends actually serve, for example {"gpt-4": "llama3"}. Empty by default (no aliasing).',
   ],
   [
+    'model_fallbacks',
+    'Maps a served model to others to use, in order, while none of its backends is healthy, for example {"llama3-70b": ["llama3-8b"]}. The first fallback with a healthy backend that the caller\'s key may use serves the request, and the response carries X-Inferoute-Fallback.',
+  ],
+  [
     'cors_origins',
     'Browser origins allowed to call the HTTP API directly. ["*"] allows any origin. Empty, the default, allows none. Non-browser clients send no Origin header and are never affected.',
   ],
   [
     'api_keys',
-    'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP. An address that sends 20 bad keys in a minute gets 429 for the rest of that minute.',
+    'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP. An address that sends 20 bad keys in a minute gets 429 for the rest of that minute. An entry can also be an object (next row).',
+  ],
+  [
+    'api_keys[].key, .name, .models, .rate_limit, .budget_tokens, .max_concurrent, .priority',
+    'A key with its own policy. "name" labels its token metrics. "models" limits it to those models, checked after model_aliases; anything else gets 403 model_not_allowed and is left out of /v1/models. "rate_limit", "budget_tokens" and "max_concurrent" replace the gateway-wide settings for this key, even when those are off. "priority" (default 0, higher first) orders the admission queue.',
   ],
   [
     'proxy_paths',
     'The paths forwarded to backends. Defaults to /v1/chat/completions, /v1/completions and /v1/embeddings; anything else under /v1/ gets 404, so a backend\'s admin or file routes are never reachable through the gateway.',
+  ],
+  [
+    'tracing.otlp_endpoint, .headers, .sample_ratio, .service_name',
+    'Send OpenTelemetry traces to an OTLP/HTTP collector, for example http://otel-collector:4318. Each request continues the caller\'s traceparent and records the model, queue wait, fallback and token counts; each backend attempt is a child span, and the backend receives a traceparent pointing at it. sample_ratio (default 1) applies to traces inferoute starts. Off by default, in which case a client\'s traceparent passes through untouched.',
+  ],
+  [
+    'max_concurrent_requests, queue_size, queue_timeout',
+    'Requests handled at once (default 1024). Past that, up to queue_size requests wait (default 0, refuse at once) for at most queue_timeout (default 10s). The highest key priority goes first, and callers take turns within a priority. A full queue drops its newest lowest-priority waiter to make room for a higher-priority request.',
   ],
   [
     'max_concurrent_per_caller',
@@ -210,6 +230,10 @@ const endpoints: [string, React.ReactNode][] = [
   [
     'GET /v1/config',
     'The active model aliases, the health-check interval, and whether rate limiting, caching, and API-key auth are on. This is what the dashboard reads to describe your gateway.',
+  ],
+  [
+    'GET /admin/state, POST /admin/backends/{name}/drain, /undrain, POST /admin/reload',
+    'Only when admin_key is set, and only for that key (client keys get 401). Inspect every backend and the queue, take a backend out of rotation while its running requests finish, and reload the config file with the result in the response (422 and the reason if it is rejected).',
   ],
   [
     'GET /v1/usage',
@@ -458,7 +482,7 @@ inferouted -config config.example.json`}</Pre>
       <H2 id="reload">Changing config without downtime</H2>
       <P>
         Sending the process a <Code>SIGHUP</Code> reloads the <Code>backends</Code>,{' '}
-        <Code>load_balancing</Code>, <Code>model_aliases</Code>, <Code>api_keys</Code>, and health-check settings
+        <Code>load_balancing</Code>, <Code>model_aliases</Code>, <Code>model_fallbacks</Code>, <Code>api_keys</Code>, and health-check settings
         from the same file, with no restart and no dropped in-flight requests. This is how you add or
         drain a backend, or switch strategy, in production.
       </P>
@@ -558,7 +582,7 @@ inferouted -config config.example.json`}</Pre>
           ],
           [
             'inferoute_failovers_total, inferoute_rejected_requests_total, inferoute_cache_writes_total',
-            'Failed backend attempts, requests refused by reason (unauthorized, rate_limited, overloaded), and cache write outcomes.',
+            'Failed backend attempts, requests refused by reason (unauthorized, rate_limited, model_not_allowed, overloaded, queue_timeout, queue_shed), and cache write outcomes.',
           ],
           [
             'inferoute_requests_total{model, backend, status}',
@@ -567,6 +591,18 @@ inferouted -config config.example.json`}</Pre>
           [
             'inferoute_request_duration_seconds{model}',
             'A latency histogram per model, measured from receiving the request to finishing the response. This dashboard reads percentiles off it.',
+          ],
+          [
+            'inferoute_time_to_first_byte_seconds{model, backend, stream}',
+            'From sending the request to a backend until its first byte. For a stream this is time to first token.',
+          ],
+          [
+            'inferoute_stream_chunk_interval_seconds{model}, inferoute_output_tokens_per_second{model, backend}',
+            'Gaps between streamed chunks, and completion tokens per second for streams whose backend reported usage.',
+          ],
+          [
+            'inferoute_backend_latency_estimate_seconds{backend}',
+            'The peak-EWMA latency least_latency routes on.',
           ],
           [
             'inferoute_cache_lookups_total{outcome}',
@@ -641,7 +677,6 @@ inferouted -config config.example.json`}</Pre>
       <H2 id="limits">Current limitations</H2>
       <P>Things inferoute does not do yet, so you can plan around them:</P>
       <ul className="mt-3 space-y-2 text-sm text-ink-dim">
-        <li>Load balancing is round_robin, least_pending, weighted, or prefix_affinity. There is no true latency-aware routing (least_pending approximates it by in-flight count).</li>
         <li>
           Flaky backends are only handled coarsely: three 5xx responses in a row remove one for 15
           seconds. There is no error-rate based circuit breaker.

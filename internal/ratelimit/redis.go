@@ -39,9 +39,7 @@ return allowed
 // so a fleet behind a load balancer enforces one limit per key instead of
 // one limit per instance.
 type RedisLimiter struct {
-	rdb   *redis.Client
-	rps   float64
-	burst int
+	rdb *redis.Client
 
 	local     *Limiter     // enforces the limit per instance during an outage
 	downUntil atomic.Int64 // unix nanos before which Redis is not retried
@@ -49,45 +47,37 @@ type RedisLimiter struct {
 
 const redisRetryAfter = time.Second
 
-// RetryAfter implements Allower.
-func (r *RedisLimiter) RetryAfter() time.Duration { return tokenInterval(r.rps) }
-
 // NewRedis connects to addr, either host:port or a redis:// or rediss:// URL.
 // timeout bounds each call; 0 means usage.DefaultRedisTimeout.
-func NewRedis(addr string, requestsPerSecond float64, burst int, timeout time.Duration) (*RedisLimiter, error) {
+func NewRedis(addr string, timeout time.Duration) (*RedisLimiter, error) {
 	opts, err := usage.RedisOptions(addr, "rate_limit.redis_addr", timeout)
 	if err != nil {
 		return nil, err
 	}
 	metrics.RedisFallback.WithLabelValues("rate_limit").Set(0)
-	return &RedisLimiter{
-		rdb:   redis.NewClient(opts),
-		rps:   requestsPerSecond,
-		burst: max(burst, 1),
-		local: New(requestsPerSecond, max(burst, 1)),
-	}, nil
+	return &RedisLimiter{rdb: redis.NewClient(opts), local: New()}, nil
 }
 
 // Allow falls back to the in-process limiter when Redis is unavailable: an
 // outage neither takes the gateway down nor removes the limit.
-func (r *RedisLimiter) Allow(key string) bool {
+func (r *RedisLimiter) Allow(key string, rps float64, burst int) bool {
 	now := time.Now()
 	wasDown := r.downUntil.Load()
 	if now.UnixNano() < wasDown {
-		return r.local.Allow(key)
+		return r.local.Allow(key, rps, burst)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.rdb.Options().ReadTimeout)
 	defer cancel()
 
-	rate := strconv.FormatFloat(r.rps, 'f', -1, 64)
-	allowed, err := tokenBucket.Run(ctx, r.rdb, []string{"inferoute:rl:" + key}, rate, r.burst).Int()
+	rate := strconv.FormatFloat(rps, 'f', -1, 64)
+	allowed, err := tokenBucket.Run(ctx, r.rdb, []string{"inferoute:rl:" + key}, rate, burst).Int()
 	if err != nil {
 		if wasDown == 0 {
 			log.Printf("inferoute: redis rate limiter unavailable, limiting per instance: %v", err)
 		}
 		metrics.RedisFallback.WithLabelValues("rate_limit").Set(1)
 		r.downUntil.Store(now.Add(redisRetryAfter).UnixNano())
-		return r.local.Allow(key)
+		return r.local.Allow(key, rps, burst)
 	}
 	if wasDown != 0 && r.downUntil.CompareAndSwap(wasDown, 0) {
 		metrics.RedisFallback.WithLabelValues("rate_limit").Set(0)

@@ -1,0 +1,20 @@
+{{- if .Values.metrics.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "inferoute.name" . }}
+  labels: {{- include "inferoute.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "inferoute.labels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      {{- with .Values.metrics.serviceMonitor.bearerTokenSecret }}
+      authorization:
+        credentials:
+          name: {{ .name }}
+          key: {{ .key }}
+      {{- end }}
+{{- end }}

@@ -18,6 +18,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	site "github.com/Rakshit-gen/inferoute/docs/site"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Rakshit-gen/inferoute/internal/apiauth"
 	"github.com/Rakshit-gen/inferoute/internal/apierr"
 	"github.com/Rakshit-gen/inferoute/internal/backend"
@@ -36,6 +42,14 @@ type app struct {
 	proxied http.Handler
 	// draining is set on SIGTERM so /readyz sends traffic elsewhere.
 	draining atomic.Bool
+
+	// disc and specs (the backends the pool was last built from, after
+	// DNS discovery) are used only by the goroutine that applies reloads.
+	disc  *discoverer
+	specs []config.Backend
+
+	reloads    chan chan error // /admin/reload asks the reload goroutine
+	reloadedAt atomic.Int64    // unix seconds of the last config load
 }
 
 // routes builds the HTTP API. Everything under /v1 and /metrics sits behind
@@ -53,6 +67,7 @@ func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", gated)
 	mux.Handle("/metrics", gated)
+	mux.Handle("/admin/", a.adminRoutes(a.cfg.Load().AdminKey))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		if a.draining.Load() || !a.h.CurrentPool().AnyHealthy() {
@@ -79,6 +94,7 @@ func (a *app) config(w http.ResponseWriter, r *http.Request) {
 	cfg := a.cfg.Load()
 	writeJSON(w, map[string]any{
 		"model_aliases":         a.h.Aliases(),
+		"model_fallbacks":       cfg.ModelFallbacks,
 		"load_balancing":        cfg.LoadBalancing,
 		"health_check_interval": cfg.HealthCheckInterval.String(),
 		"rate_limit": map[string]any{
@@ -102,32 +118,36 @@ func (a *app) config(w http.ResponseWriter, r *http.Request) {
 
 // usage reports the caller's own token budget for the current window.
 func (a *app) usage(w http.ResponseWriter, r *http.Request) {
-	if a.h.Budget == nil {
+	budget := a.h.BudgetFor(apiauth.PolicyOf(r.Context()))
+	if a.h.Budget == nil || budget == 0 {
 		apierr.Write(w, http.StatusNotFound, apierr.InvalidRequest, "no_token_budget", "no token budget is configured")
 		return
 	}
 	used := a.h.Budget.Used(a.h.CallerKey(r))
 	writeJSON(w, map[string]any{
-		"budget_tokens": a.h.BudgetTokens,
+		"budget_tokens": budget,
 		"used_tokens":   used,
-		"remaining":     max(a.h.BudgetTokens-used, 0),
+		"remaining":     max(budget-used, 0),
 		"resets_at":     a.h.Budget.Resets().UTC().Format(time.RFC3339),
 	})
 }
 
 // models is the OpenAI-compatible model list: every model a backend serves
-// and every alias a client can ask for.
+// and every alias a client can ask for, less what the caller's key may not use.
 func (a *app) models(w http.ResponseWriter, r *http.Request) {
+	policy := apiauth.PolicyOf(r.Context())
 	ids := map[string]bool{}
 	for _, m := range a.h.CurrentPool().Models() {
-		ids[m] = true
+		ids[m] = policy.AllowsModel(m)
 	}
-	for alias := range a.h.Aliases() {
-		ids[alias] = true
+	for alias, target := range a.h.Aliases() {
+		ids[alias] = policy.AllowsModel(target)
 	}
 	sorted := make([]string, 0, len(ids))
-	for id := range ids {
-		sorted = append(sorted, id)
+	for id, ok := range ids {
+		if ok {
+			sorted = append(sorted, id)
+		}
 	}
 	sort.Strings(sorted)
 	data := make([]map[string]any, 0, len(sorted))
@@ -139,8 +159,8 @@ func (a *app) models(w http.ResponseWriter, r *http.Request) {
 
 // buildPool creates a pool for cfg and learns its real health before it
 // receives any traffic.
-func buildPool(ctx context.Context, cfg *config.Config, old *backend.Pool) (*backend.Pool, error) {
-	pool, err := backend.NewPool(cfg.Backends, cfg.LoadBalancing)
+func buildPool(ctx context.Context, cfg *config.Config, specs []config.Backend, old *backend.Pool) (*backend.Pool, error) {
+	pool, err := backend.NewPool(specs, cfg.LoadBalancing)
 	if err != nil {
 		return nil, err
 	}
@@ -164,22 +184,34 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	if err != nil {
 		return err
 	}
-	pool, err := buildPool(ctx, cfg, a.h.CurrentPool())
+	if err := a.swapPool(ctx, cfg, a.disc.expand(ctx, cfg.Backends), stopHealth); err != nil {
+		return err
+	}
+	a.reloadedAt.Store(time.Now().Unix())
+	a.h.SetAliases(cfg.ModelAliases)
+	a.h.SetFallbacks(cfg.ModelFallbacks)
+	a.gate.SetKeys(gateKeys(cfg))
+
+	// Settings that need a restart keep describing what is actually running.
+	running := *a.cfg.Load()
+	running.Backends, running.ModelAliases, running.ModelFallbacks, running.APIKeys = cfg.Backends, cfg.ModelAliases, cfg.ModelFallbacks, cfg.APIKeys
+	running.LoadBalancing, running.HealthCheckPath = cfg.LoadBalancing, cfg.HealthCheckPath
+	running.HealthCheckInterval, running.HealthCheckTimeout = cfg.HealthCheckInterval, cfg.HealthCheckTimeout
+	a.cfg.Store(&running)
+	return nil
+}
+
+// swapPool builds a pool from specs, carrying over the state of backends
+// that are still there, and starts routing to it.
+func (a *app) swapPool(ctx context.Context, cfg *config.Config, specs []config.Backend, stopHealth *context.CancelFunc) error {
+	pool, err := buildPool(ctx, cfg, specs, a.h.CurrentPool())
 	if err != nil {
 		return err
 	}
 	(*stopHealth)()
 	*stopHealth = watchHealth(ctx, pool, cfg)
 	a.h.SetPool(pool)
-	a.h.SetAliases(cfg.ModelAliases)
-	a.gate.Set(cfg.APIKeys)
-
-	// Settings that need a restart keep describing what is actually running.
-	running := *a.cfg.Load()
-	running.Backends, running.ModelAliases, running.APIKeys = cfg.Backends, cfg.ModelAliases, cfg.APIKeys
-	running.LoadBalancing, running.HealthCheckPath = cfg.LoadBalancing, cfg.HealthCheckPath
-	running.HealthCheckInterval, running.HealthCheckTimeout = cfg.HealthCheckInterval, cfg.HealthCheckTimeout
-	a.cfg.Store(&running)
+	a.specs = specs
 	return nil
 }
 
@@ -252,6 +284,8 @@ func (w *statusWriter) Flush() {
 // Unwrap lets http.ResponseController reach the connection.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+var tracer = otel.Tracer("github.com/Rakshit-gen/inferoute/cmd/inferouted")
+
 var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // withRequestLog assigns a request id and writes one access-log line per
@@ -270,14 +304,31 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 		if token := apiauth.Bearer(r); token != "" {
 			caller = apiauth.Fingerprint(token)[:12]
 		}
+		switch r.URL.Path {
+		case "/healthz", "/readyz", "/metrics":
+			h.ServeHTTP(sw, r) // probes and scrapes: no log line, no span
+			return
+		}
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracer.Start(ctx, r.Method, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(
+			attribute.String("http.request.method", r.Method),
+			attribute.String("url.path", r.URL.Path),
+			attribute.String("inferoute.request_id", id),
+		))
+		r = r.WithContext(ctx)
 		defer func() {
-			switch r.URL.Path {
-			case "/healthz", "/readyz", "/metrics":
-				return
+			span.SetAttributes(attribute.Int("http.response.status_code", sw.status))
+			if sw.status >= 500 {
+				span.SetStatus(codes.Error, http.StatusText(sw.status))
 			}
-			slog.Info("request", "id", id, "method", r.Method, "path", r.URL.Path, "status", sw.status,
+			span.End()
+			attrs := []any{"id", id, "method", r.Method, "path", r.URL.Path, "status", sw.status,
 				"duration_ms", time.Since(start).Milliseconds(), "client", ratelimit.ClientIP(r, trusted),
-				"backend", w.Header().Get("X-Inferoute-Backend"), "caller", caller)
+				"backend", w.Header().Get("X-Inferoute-Backend"), "caller", caller}
+			if sc := span.SpanContext(); sc.IsValid() {
+				attrs = append(attrs, "trace_id", sc.TraceID().String())
+			}
+			slog.Info("request", attrs...)
 		}()
 		h.ServeHTTP(sw, r)
 	})
