@@ -145,7 +145,7 @@ func main() {
 	metrics.RegisterBackends(func() []metrics.BackendState {
 		var out []metrics.BackendState
 		for _, s := range h.CurrentPool().Snapshot() {
-			out = append(out, metrics.BackendState{Name: s.Name, Up: s.Healthy, Inflight: s.Inflight})
+			out = append(out, metrics.BackendState{Name: s.Name, Up: s.Healthy, Inflight: s.Inflight, Latency: time.Duration(s.LatencyMS * float64(time.Millisecond))})
 		}
 		return out
 	})

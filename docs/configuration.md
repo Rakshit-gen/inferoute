@@ -16,7 +16,7 @@ and the health-check settings. Everything else needs a restart.
 | `listen_addr` | The address inferoute itself listens on, e.g. `:8081`. |
 | `health_check_path`, `health_check_interval` | Which path to `GET` on each backend to check it's alive, and how often. Only a `2xx` counts as healthy. The default `/` works for Ollama; use `/health` for vLLM and SGLang. |
 | `backends` | The list of servers to route to. Each entry is `{name, url, models, path_prefix, api_key, weight}`: `models` is the list of model names that backend can serve (two backends listing the same model get load-balanced between); `path_prefix` is prepended to the client's request path for backends that mount their API under a path (e.g. Groq's OpenAI-compatible endpoint lives under `/openai`, so `path_prefix: "/openai"` turns a client's `/v1/chat/completions` into `/openai/v1/chat/completions`); `api_key`, if set, is sent as that backend's `Authorization: Bearer` header, overriding whatever the client sent, for gatewaying a hosted provider behind a key callers shouldn't need to know; `weight` biases the `weighted` load-balancing strategy toward beefier backends (default 1, ignored by the other strategies). All optional. |
-| `load_balancing` | How to pick a backend among the healthy ones for a model: `round_robin` (default, even rotation), `least_pending` (fewest in-flight requests: best when request durations vary a lot), `weighted` (random, biased by each backend's `weight`), or `prefix_affinity` (send a chat request to the backend that already served the longest part of its conversation, so the engine's prefix cache is reused). |
+| `load_balancing` | How to pick a backend among the healthy ones for a model: `round_robin` (default, even rotation), `least_pending` (fewest in-flight requests: best when request durations vary a lot), `weighted` (random, biased by each backend's `weight`), `prefix_affinity` (send a chat request to the backend that already served the longest part of its conversation, so the engine's prefix cache is reused), or `least_latency` (the lower of two random backends by recent time to first byte times queued requests: best when some backends are slower than others). |
 | `rate_limit.enabled` | Turn per-API-key rate limiting on or off. Off by default. |
 | `rate_limit.requests_per_second`, `.burst` | Steady-state rate and how many requests can burst above it before a caller starts getting `429`s. |
 | `rate_limit.redis_addr` | Leave empty for a per-instance limiter (fine for one gateway). Set to a `host:port` to share limit state across a fleet of inferoute instances via Redis instead. |
@@ -76,3 +76,16 @@ Two things fail quietly in `semantic` mode if they are set wrong:
   is stricter. The first version of the cache had this backwards; it was
   caught by sending identical and different prompts to a live NuclaDB and
   reading the scores back.
+
+## Metrics
+
+`GET /metrics` serves Prometheus text. Besides request counts, request
+duration, backend health and in-flight requests, failovers, rejections,
+token use and cache outcomes, it has:
+
+| Metric | What it measures |
+|---|---|
+| `inferoute_time_to_first_byte_seconds{model,backend,stream}` | From sending the request to the backend until the first byte of its answer. For a stream this is time to first token. |
+| `inferoute_stream_chunk_interval_seconds{model}` | Gaps between chunks of a streamed answer: the inter-token latency a user sees. |
+| `inferoute_output_tokens_per_second{model,backend}` | Completion tokens over the time from first byte to last, for streams whose backend reported usage. |
+| `inferoute_backend_latency_estimate_seconds{backend}` | The peak-EWMA that `least_latency` routes on. 0 until the backend has answered once. |

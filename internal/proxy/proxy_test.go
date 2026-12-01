@@ -961,3 +961,31 @@ func TestOnlyListedPathsAreForwarded(t *testing.T) {
 		t.Fatalf("listed path: status %d", rec.Code)
 	}
 }
+
+func TestLatencyIsMeasuredFromTheFirstByte(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		fmt.Fprint(w, `{"choices":[]}`)
+	}))
+	defer slow.Close()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+
+	pool, _ := backend.NewPool([]config.Backend{
+		{Name: "slow", URL: slow.URL, Models: []string{"m"}},
+		{Name: "failing", URL: failing.URL, Models: []string{"x"}},
+	}, backend.LeastLatency)
+	h := New(pool)
+	for _, model := range []string{"m", "x"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`"}`)))
+	}
+	snap := pool.Snapshot()
+	if snap[0].LatencyMS < 60 {
+		t.Fatalf("slow backend latency = %vms, want at least 60", snap[0].LatencyMS)
+	}
+	if snap[1].LatencyMS != 0 {
+		t.Fatalf("a 500 counted as a latency sample (%vms); fast errors must not look fast", snap[1].LatencyMS)
+	}
+}

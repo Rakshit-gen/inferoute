@@ -22,6 +22,26 @@ var (
 		Buckets: []float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300},
 	}, []string{"model"})
 
+	// TimeToFirstByte is the wait for the first body byte from a backend.
+	// For a streamed completion that is the time to first token.
+	TimeToFirstByte = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "inferoute_time_to_first_byte_seconds",
+		Help:    "Time from sending a request to a backend until the first response body byte, by model, backend and whether the response streamed.",
+		Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2, 4, 8, 15, 30, 60},
+	}, []string{"model", "backend", "stream"})
+
+	StreamChunkGap = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "inferoute_stream_chunk_interval_seconds",
+		Help:    "Gaps between consecutive chunks of a streamed response, roughly inter-token latency, by model.",
+		Buckets: []float64{.005, .01, .02, .04, .08, .15, .3, .6, 1.2, 2.5},
+	}, []string{"model"})
+
+	OutputTokensPerSecond = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "inferoute_output_tokens_per_second",
+		Help:    "Completion tokens per second of a metered streamed response, measured from its first byte, by model and backend.",
+		Buckets: []float64{5, 10, 20, 40, 60, 80, 120, 160, 250, 400},
+	}, []string{"model", "backend"})
+
 	Failovers = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "inferoute_failovers_total",
 		Help: "Failed attempts against a backend that led to a retry or an error.",
@@ -67,6 +87,8 @@ var (
 		"Whether the backend can currently take traffic (1) or not (0).", []string{"backend"}, nil)
 	backendInflightDesc = prometheus.NewDesc("inferoute_backend_inflight_requests",
 		"Requests currently being proxied to the backend.", []string{"backend"}, nil)
+	backendLatencyDesc = prometheus.NewDesc("inferoute_backend_latency_estimate_seconds",
+		"The backend's peak-EWMA time to first byte, which least_latency routes on.", []string{"backend"}, nil)
 )
 
 // BackendState is one backend as seen at scrape time.
@@ -74,6 +96,7 @@ type BackendState struct {
 	Name     string
 	Up       bool
 	Inflight int64
+	Latency  time.Duration
 }
 
 type backendCollector func() []BackendState
@@ -81,6 +104,7 @@ type backendCollector func() []BackendState
 func (backendCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- backendUpDesc
 	ch <- backendInflightDesc
+	ch <- backendLatencyDesc
 }
 
 func (c backendCollector) Collect(ch chan<- prometheus.Metric) {
@@ -91,6 +115,7 @@ func (c backendCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(backendUpDesc, prometheus.GaugeValue, up, b.Name)
 		ch <- prometheus.MustNewConstMetric(backendInflightDesc, prometheus.GaugeValue, float64(b.Inflight), b.Name)
+		ch <- prometheus.MustNewConstMetric(backendLatencyDesc, prometheus.GaugeValue, b.Latency.Seconds(), b.Name)
 	}
 }
 

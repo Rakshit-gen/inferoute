@@ -82,7 +82,7 @@ const concepts: [string, React.ReactNode][] = [
   ],
   [
     'Load balancing',
-    'The rule for picking among a model\'s healthy backends, set by "load_balancing" in the config. round_robin (default) spreads requests evenly, one after another. least_pending sends each request to the backend with the fewest in-flight right now. weighted picks at random, biased by each backend\'s "weight". prefix_affinity sends a chat request to the backend that already served the longest part of its conversation, so the engine\'s prefix cache is reused, unless that backend is running more than 1.25x the average load.',
+    'The rule for picking among a model\'s healthy backends, set by "load_balancing" in the config. round_robin (default) spreads requests evenly, one after another. least_pending sends each request to the backend with the fewest in-flight right now. weighted picks at random, biased by each backend\'s "weight". prefix_affinity sends a chat request to the backend that already served the longest part of its conversation, so the engine\'s prefix cache is reused, unless that backend is running more than 1.25x the average load. least_latency compares two random backends by their recent time to first byte times the requests queued there, and takes the cheaper one.',
   ],
   [
     'Failover',
@@ -118,7 +118,7 @@ const configFields: [string, React.ReactNode][] = [
   ],
   [
     'load_balancing',
-    'How to pick among a model\'s healthy backends: "round_robin" (default, even rotation), "least_pending" (fewest in-flight requests, best when request durations vary), "weighted" (random, biased by each backend\'s "weight"), or "prefix_affinity" (the backend that already served the longest part of the conversation, for engines with prefix caching).',
+    'How to pick among a model\'s healthy backends: "round_robin" (default, even rotation), "least_pending" (fewest in-flight requests, best when request durations vary), "weighted" (random, biased by each backend\'s "weight"), "prefix_affinity" (the backend that already served the longest part of the conversation, for engines with prefix caching), or "least_latency" (lowest recent time to first byte times queue depth, for fleets where some backends are slower).',
   ],
   ['rate_limit.enabled', 'Turn per-key rate limiting on or off. Off by default.'],
   [
@@ -569,6 +569,18 @@ inferouted -config config.example.json`}</Pre>
             'A latency histogram per model, measured from receiving the request to finishing the response. This dashboard reads percentiles off it.',
           ],
           [
+            'inferoute_time_to_first_byte_seconds{model, backend, stream}',
+            'From sending the request to a backend until its first byte. For a stream this is time to first token.',
+          ],
+          [
+            'inferoute_stream_chunk_interval_seconds{model}, inferoute_output_tokens_per_second{model, backend}',
+            'Gaps between streamed chunks, and completion tokens per second for streams whose backend reported usage.',
+          ],
+          [
+            'inferoute_backend_latency_estimate_seconds{backend}',
+            'The peak-EWMA latency least_latency routes on.',
+          ],
+          [
             'inferoute_cache_lookups_total{outcome}',
             'A counter of cache lookups by outcome: "hit", "miss", or "error". Hit rate is hits over hits plus misses.',
           ],
@@ -641,7 +653,6 @@ inferouted -config config.example.json`}</Pre>
       <H2 id="limits">Current limitations</H2>
       <P>Things inferoute does not do yet, so you can plan around them:</P>
       <ul className="mt-3 space-y-2 text-sm text-ink-dim">
-        <li>Load balancing is round_robin, least_pending, weighted, or prefix_affinity. There is no true latency-aware routing (least_pending approximates it by in-flight count).</li>
         <li>
           Flaky backends are only handled coarsely: three 5xx responses in a row remove one for 15
           seconds. There is no error-rate based circuit breaker.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `least_latency` load balancing: peak-EWMA of time to first byte, weighted
+  by queued requests, picked by power of two choices.
+- Metrics for time to first byte, gaps between stream chunks, output tokens
+  per second and each backend's latency estimate.
+
 ## 0.2.0 (2026-12-01)
 
 Fixes from a production readiness review. Several defaults changed; read

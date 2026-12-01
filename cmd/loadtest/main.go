@@ -52,6 +52,7 @@ func main() {
 	warmup := flag.Duration("warmup", 3*time.Second, "warmup window (discarded)")
 	backendDelay := flag.Duration("backend-delay", 0, "artificial per-request latency at the mock backend")
 	affinity := flag.Bool("affinity", false, "run only the prefix-affinity benchmark")
+	latency := flag.Bool("latency", false, "run only the benchmark with one degraded backend")
 	convs := flag.Int("convs", 400, "conversations per strategy in the affinity benchmark")
 	flag.Parse()
 
@@ -60,6 +61,10 @@ func main() {
 
 	if *affinity {
 		affinityBench(ctx, *convs, *conns)
+		return
+	}
+	if *latency {
+		latencyBench(*conns, *warmup, *duration)
 		return
 	}
 

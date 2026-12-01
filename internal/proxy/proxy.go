@@ -316,7 +316,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		tried = append(tried, b)
-		res := h.forward(w, r, b, body, cacheable)
+		res := h.forward(w, r, model, b, body, cacheable)
 		release()
 		if res.wrote {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, strconv.Itoa(res.status)).Inc()
@@ -684,7 +684,7 @@ func retryable(status int) bool {
 // is set in the result, nothing has reached the client and the caller can
 // retry another backend. When tee is true, the response body (including an
 // SSE stream, verbatim) is also captured for the cache.
-func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Backend, body []byte, tee bool) (res outcome) {
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, b *backend.Backend, body []byte, tee bool) (res outcome) {
 	outURL := b.URL.JoinPath(b.PathPrefix, r.URL.EscapedPath())
 	outURL.RawQuery = r.URL.RawQuery
 
@@ -713,9 +713,13 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 
+	sentAt := time.Now()
 	resp, err := h.Client.Do(req)
 	if err != nil {
 		if wroteRequest.Load() {
+			if fired.Load() {
+				b.ObserveLatency(time.Since(sentAt)) // a hung backend must not look fast
+			}
 			return outcome{sent: true, timedOut: fired.Load()}
 		}
 		return outcome{} // no connection, or it broke before the request was sent
@@ -748,12 +752,36 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 		}
 	}()
 
+	stream := strings.HasPrefix(ct, "text/event-stream")
+	var firstAt, lastAt time.Time
+	defer func() {
+		// Tokens per second only means something for a stream that finished
+		// and reported usage; a JSON body arrives all at once.
+		if stream && res.metered && !res.truncated && res.tokens.Completion > 0 {
+			if gen := lastAt.Sub(firstAt).Seconds(); gen > 0 {
+				metrics.OutputTokensPerSecond.WithLabelValues(model, b.Name).Observe(float64(res.tokens.Completion) / gen)
+			}
+		}
+	}()
+
 	flusher, canFlush := w.(http.Flusher)
 	rbuf := make([]byte, 4096)
 	for {
 		watchdog.Reset(h.StreamIdleTimeout)
 		n, readErr := resp.Body.Read(rbuf)
 		if n > 0 {
+			now := time.Now()
+			if firstAt.IsZero() {
+				firstAt = now
+				ttfb := now.Sub(sentAt)
+				if resp.StatusCode < 500 { // a fast error is not a fast backend
+					b.ObserveLatency(ttfb)
+				}
+				metrics.TimeToFirstByte.WithLabelValues(model, b.Name, strconv.FormatBool(stream)).Observe(ttfb.Seconds())
+			} else if stream {
+				metrics.StreamChunkGap.WithLabelValues(model).Observe(now.Sub(lastAt).Seconds())
+			}
+			lastAt = now
 			if meter != nil {
 				meter.Write(rbuf[:n])
 			}

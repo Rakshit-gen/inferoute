@@ -57,8 +57,18 @@ from source with `go build ./cmd/inferouted`, or run
 ## Features
 
 **Routing.** Requests are routed on the `model` field, after
-`model_aliases` (so `gpt-4o-mini` can mean `llama3`). Four strategies:
-`round_robin`, `least_pending`, `weighted`, and `prefix_affinity`.
+`model_aliases` (so `gpt-4o-mini` can mean `llama3`). Five strategies:
+`round_robin`, `least_pending`, `weighted`, `prefix_affinity` and
+`least_latency`.
+
+**Latency-aware routing.** `least_latency` keeps a peak-EWMA of each
+backend's time to first byte (a slow response counts at once, a fast one
+pulls the average down over about 10 seconds), multiplies it by the
+requests already queued there, and picks the cheaper of two random
+backends. A backend that slows down because its GPU is shared or its
+batch is full loses traffic within a few requests, without being marked
+down. A backend that times out is charged the full timeout, so hanging is
+never cheaper than answering.
 
 **Prefix affinity.** Every chat turn resends the whole conversation, and the
 backend that served the last turn still has it in its prefix cache.
@@ -92,7 +102,9 @@ default is exact match. `semantic` mode also matches earlier turns that are
 worded differently, but the last user message still has to be identical.
 Prompts are never stored, and responses can be encrypted.
 
-**Operations.** Prometheus `/metrics`, JSON access logs, `X-Request-Id`,
+**Operations.** Prometheus `/metrics` with time to first byte, the gap
+between stream chunks and output tokens per second per backend, JSON access
+logs, `X-Request-Id`,
 `/healthz` and `/readyz`, a drain delay on `SIGTERM`, config reload on
 `SIGHUP`, and TLS. There is also a documentation page at `/docs`, served by
 the binary itself.
@@ -191,13 +203,35 @@ went from 46.2 ms to 52.2 ms.
 The other strategies still score high hit rates because the ~2 KB system
 prompt ends up cached everywhere. The gap is in the conversation turns.
 
+**One slow backend** (`go run ./cmd/loadtest -latency`): 4 mock backends
+with 8 slots each and 40 ms per request, except one that takes 160 ms. That
+is a backend sharing its GPU, or a node with thermal throttling. Medians of
+5 runs, 8 s each:
+
+| 24 connections | Requests/sec | p50 | p90 | p99 | Sent to the slow one |
+|---|---|---|---|---|---|
+| `round_robin`   | 196 | 41.1 ms | 360 ms  | 441 ms | 25.0% |
+| `least_pending` | 473 | 41.3 ms | 42.0 ms | 161 ms | 7.9% |
+| `least_latency` | 519 | 40.5 ms | 41.4 ms | 161 ms | 4.0% |
+
+| 48 connections | Requests/sec | p50 | p90 | p99 | Sent to the slow one |
+|---|---|---|---|---|---|
+| `round_robin`   | 197 | 41.2 ms | 842 ms  | 925 ms | 25.0% |
+| `least_pending` | 624 | 80.9 ms | 82.5 ms | 322 ms | 8.0% |
+| `least_latency` | 622 | 80.7 ms | 82.2 ms | 161 ms | 6.1% |
+
+At 24 connections the fast backends have room, so `least_latency` sends
+half as much to the slow one and gets 10% more throughput. At 48 every
+backend is full and throughput is the same, but `least_pending` still
+queues some requests behind the slow backend and doubles p99. Run-to-run
+spread was under 2% on requests/sec.
+
 **Cache** (measured on 0.1.0, backend delayed 700 ms, 20 trials): a miss
 took 705.7 ms and a hit 0.80 ms. Hits were confirmed with the
 `X-Inferoute-Cache: hit` header, not inferred from timing.
 
 ## Limitations
 
-- No latency-aware routing yet; `least_pending` is the closest thing.
 - Prefix memory lives in each replica. Replicas agree by hashing, not by
   sharing what they have seen.
 - Token counts for responses without a `usage` object are estimates (four
