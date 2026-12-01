@@ -237,7 +237,7 @@ func TestEjectionOutlastsPassingHealthCheck(t *testing.T) {
 }
 
 func TestConsecutiveFailuresEject(t *testing.T) {
-	p := mustPool(t, []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}})
+	p := mustPool(t, []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}, {Name: "b", URL: "http://b", Models: []string{"m"}}})
 	b := p.all[0]
 	p.ReportFailure(b)
 	p.ReportFailure(b)
@@ -250,6 +250,38 @@ func TestConsecutiveFailuresEject(t *testing.T) {
 	p.ReportFailure(b)
 	if b.Healthy() {
 		t.Fatal("three consecutive failures must eject")
+	}
+}
+
+// Failed requests may be the request's fault, so they can never take out
+// more than a third of the pool or the last backend for a model.
+func TestFailedRequestsCannotEmptyThePool(t *testing.T) {
+	p := mustPool(t, []config.Backend{
+		{Name: "a", URL: "http://a", Models: []string{"m"}},
+		{Name: "b", URL: "http://b", Models: []string{"m"}},
+		{Name: "c", URL: "http://c", Models: []string{"m"}},
+	})
+	for i := 0; i < 100; i++ {
+		for _, b := range p.all {
+			p.ReportFailure(b)
+		}
+	}
+	ejected := 0
+	for _, b := range p.all {
+		if !b.Healthy() {
+			ejected++
+		}
+	}
+	if ejected != 1 {
+		t.Fatalf("%d of 3 backends ejected, want 1", ejected)
+	}
+
+	solo := mustPool(t, []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}})
+	for i := 0; i < 10; i++ {
+		solo.ReportFailure(solo.all[0])
+	}
+	if !solo.all[0].Healthy() {
+		t.Fatal("the only backend for a model must not be ejected for failed requests")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -517,18 +518,83 @@ func TestNotImplementedIsNotRetried(t *testing.T) {
 	}
 }
 
-func TestSlowHeadersFailOver(t *testing.T) {
-	a := upstream(t, func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body) // lets the server notice the disconnect
+// countingUpstream counts the requests it receives and handles them with fn.
+func countingUpstream(t *testing.T, n *atomic.Int32, fn http.HandlerFunc) string {
+	return upstream(t, func(w http.ResponseWriter, r *http.Request) { n.Add(1); fn(w, r) })
+}
+
+// A generation slower than upstream_timeout is the request's doing, not the
+// backend's: it must not be retried (paying for it again) or eject anything.
+func TestSlowGenerationIsNotRetriedOrEjected(t *testing.T) {
+	var calls atomic.Int32
+	slow := func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
-	})
-	b := upstream(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") })
-	h := New(testPool(t, config.Backend{Name: "a", URL: a, Models: []string{"m"}}, config.Backend{Name: "b", URL: b, Models: []string{"m"}}))
+	}
+	pool := testPool(t,
+		config.Backend{Name: "a", URL: countingUpstream(t, &calls, slow), Models: []string{"m"}},
+		config.Backend{Name: "b", URL: countingUpstream(t, &calls, slow), Models: []string{"m"}},
+		config.Backend{Name: "c", URL: countingUpstream(t, &calls, slow), Models: []string{"m"}})
+	h := New(pool)
 	h.UpstreamTimeout = 50 * time.Millisecond
-	for i := 0; i < 2; i++ {
-		if rec := post(h, modelBody); rec.Code != 200 {
-			t.Fatalf("status = %d", rec.Code)
+	if rec := post(h, modelBody); rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, want 504", rec.Code)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d generations started, want 1", n)
+	}
+	for _, s := range pool.Snapshot() {
+		if !s.Healthy {
+			t.Fatalf("backend %s ejected by a slow request", s.Name)
 		}
+	}
+}
+
+// A 500 means the engine ran the request; retrying it elsewhere pays twice,
+// and a request that always fails must not be able to eject the fleet.
+func TestServerErrorIsRelayedNotRetried(t *testing.T) {
+	var calls atomic.Int32
+	fail := func(w http.ResponseWriter, r *http.Request) { http.Error(w, `{"error":"boom"}`, 500) }
+	pool := testPool(t,
+		config.Backend{Name: "a", URL: countingUpstream(t, &calls, fail), Models: []string{"m"}},
+		config.Backend{Name: "b", URL: countingUpstream(t, &calls, fail), Models: []string{"m"}},
+		config.Backend{Name: "c", URL: countingUpstream(t, &calls, fail), Models: []string{"m"}})
+	h := New(pool)
+	for i := 0; i < 100; i++ {
+		if rec := post(h, modelBody); rec.Code != 500 {
+			t.Fatalf("status = %d, want the backend's 500", rec.Code)
+		}
+	}
+	if n := calls.Load(); n != 100 {
+		t.Fatalf("%d backend calls for 100 requests, want 100", n)
+	}
+	healthy := 0
+	for _, s := range pool.Snapshot() {
+		if s.Healthy {
+			healthy++
+		}
+	}
+	if healthy < 2 {
+		t.Fatalf("only %d of 3 backends left healthy", healthy)
+	}
+}
+
+// Busy backends (503) are retried, but retries stay a bounded share of
+// traffic so a fleet that is failing everything isn't hit three times over.
+func TestRetriesStayWithinBudget(t *testing.T) {
+	var calls atomic.Int32
+	busy := func(w http.ResponseWriter, r *http.Request) { http.Error(w, "busy", 503) }
+	h := New(testPool(t,
+		config.Backend{Name: "a", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}},
+		config.Backend{Name: "b", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}},
+		config.Backend{Name: "c", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}}))
+	const requests = 500
+	for i := 0; i < requests; i++ {
+		post(h, modelBody)
+	}
+	retries := int(calls.Load()) - requests
+	if limit := requests/5 + retryBurst; retries > limit {
+		t.Fatalf("%d retries for %d requests, want at most %d", retries, requests, limit)
 	}
 }
 

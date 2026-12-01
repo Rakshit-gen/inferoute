@@ -16,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,8 @@ type Handler struct {
 	Budget       usage.Budget
 	BudgetTokens int64
 	CallerKey    func(*http.Request) string
+
+	retries retryBudget // caps retries to a share of traffic
 
 	slots    chan struct{} // nil means no concurrency limit
 	stores   chan struct{} // limits concurrent background cache writes
@@ -238,10 +241,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	const maxAttempts = 3
-	var lastErr error
+	h.retries.deposit()
 	var tried []*backend.Backend
 	var failure *upstreamFailure
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 && !h.retries.take() {
+			metrics.Rejected.WithLabelValues("retry_budget").Inc()
+			break // retrying everything would multiply load on a struggling fleet
+		}
 		b, release, err := pool.NextFor(model, prefixes, tried...)
 		if err != nil {
 			if attempt > 0 {
@@ -266,7 +273,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
-			pool.ReportSuccess(b)
+			if res.status >= 500 {
+				pool.ReportFailure(b)
+			} else {
+				pool.ReportSuccess(b)
+			}
 			h.recordUsage(r, model, b.Name, caller, res)
 			if cacheable && res.status == http.StatusOK && len(res.captured) > 0 {
 				select {
@@ -286,18 +297,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, "499").Inc()
 			return
 		}
+		if res.sent {
+			// The backend has the request and may be generating. Retrying
+			// would pay for the generation twice, and a slow answer says
+			// nothing about the host, so it stays in rotation.
+			if res.timedOut {
+				metrics.RequestsTotal.WithLabelValues(model, b.Name, "504").Inc()
+				w.Header().Set("X-Inferoute-Backend", b.Name)
+				apierr.Write(w, http.StatusGatewayTimeout, apierr.Server, "upstream_timeout", "backend "+b.Name+" did not respond within upstream_timeout")
+				return
+			}
+			pool.ReportFailure(b)
+			metrics.RequestsTotal.WithLabelValues(model, b.Name, "502").Inc()
+			w.Header().Set("X-Inferoute-Backend", b.Name)
+			apierr.Write(w, http.StatusBadGateway, apierr.Server, "upstream_failed", "backend "+b.Name+" closed the connection before responding")
+			return
+		}
 		metrics.Failovers.WithLabelValues(b.Name).Inc()
-		lastErr = errors.New("backend " + b.Name + " failed")
 		if res.failure != nil {
 			failure = res.failure
+			if res.failure.status != http.StatusTooManyRequests { // 429 means busy, not broken
+				pool.ReportFailure(b)
+			}
+		} else {
+			pool.MarkUnhealthy(b) // no connection could be made
 		}
-		switch {
-		case res.unreachable:
-			pool.MarkUnhealthy(b)
-		case res.failure.status != http.StatusTooManyRequests: // 429 means busy, not broken
-			pool.ReportFailure(b)
-		}
-		log.Printf("inferoute: %s, retrying (attempt %d/%d)", lastErr, attempt+1, maxAttempts)
+		log.Printf("inferoute: backend %s failed, retrying (attempt %d/%d)", b.Name, attempt+1, maxAttempts)
 	}
 	if failure != nil {
 		metrics.RequestsTotal.WithLabelValues(model, failure.backend, strconv.Itoa(failure.status)).Inc()
@@ -308,8 +333,45 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(failure.body)
 		return
 	}
+	names := make([]string, len(tried))
+	for i, b := range tried {
+		names[i] = b.Name
+	}
 	metrics.RequestsTotal.WithLabelValues(model, "none", "502").Inc()
-	apierr.Write(w, http.StatusBadGateway, apierr.Server, "all_backends_failed", "all backends failed: "+lastErr.Error())
+	apierr.Write(w, http.StatusBadGateway, apierr.Server, "all_backends_failed", "could not connect to backends: "+strings.Join(names, ", "))
+}
+
+// retryBudget lets retries add at most retryRatio to the request rate, plus
+// a small burst, so a fleet that is failing everything is not hit with
+// three times its normal load.
+type retryBudget struct {
+	mu     sync.Mutex
+	tokens float64
+	primed bool
+}
+
+const (
+	retryRatio = 0.2
+	retryBurst = 10
+)
+
+func (b *retryBudget) deposit() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.primed {
+		b.tokens, b.primed = retryBurst, true
+	}
+	b.tokens = min(retryBurst, b.tokens+retryRatio)
+}
+
+func (b *retryBudget) take() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 // setField rewrites top-level fields of a JSON object body. Other fields
@@ -446,7 +508,8 @@ func (h *Handler) storeInCache(scope, key string, vector []float32, response []b
 // outcome reports what one attempt against a backend did.
 type outcome struct {
 	wrote       bool // a response was started, so no retry is possible
-	unreachable bool // no response was obtained from the backend
+	sent        bool // the request reached the backend but no response came back
+	timedOut    bool // with sent: upstream_timeout ran out
 	status      int
 	captured    []byte
 	contentType string
@@ -471,13 +534,16 @@ const maxCachedResponse = 1 << 20
 // maxFailureBody bounds how much of an error response is kept.
 const maxFailureBody = 64 << 10
 
-// retryable reports whether another backend might answer differently.
+// retryable reports whether another backend might answer differently
+// without the first one having done the work: it was busy (429, 503) or a
+// proxy in front of it failed (502, 504). A 500 means the engine ran the
+// request and failed on it, so it is relayed, not retried.
 func retryable(status int) bool {
 	switch status {
-	case http.StatusNotImplemented, http.StatusHTTPVersionNotSupported:
-		return false
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
 	}
-	return status >= 500 || status == http.StatusTooManyRequests
+	return false
 }
 
 // forward sends the request to b and streams the response to w. Unless wrote
@@ -492,12 +558,16 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 	// whenever the stream goes quiet.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	watchdog := time.AfterFunc(h.UpstreamTimeout, cancel)
+	var fired, wroteRequest atomic.Bool
+	watchdog := time.AfterFunc(h.UpstreamTimeout, func() { fired.Store(true); cancel() })
 	defer watchdog.Stop()
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { wroteRequest.Store(info.Err == nil) },
+	})
 
 	req, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), bytes.NewReader(body))
 	if err != nil {
-		return outcome{unreachable: true}
+		return outcome{}
 	}
 	req.Header = upstreamHeaders(r.Header)
 	if b.APIKey != "" {
@@ -511,7 +581,10 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 
 	resp, err := h.Client.Do(req)
 	if err != nil {
-		return outcome{unreachable: true}
+		if wroteRequest.Load() {
+			return outcome{sent: true, timedOut: fired.Load()}
+		}
+		return outcome{} // no connection, or it broke before the request was sent
 	}
 	defer resp.Body.Close()
 

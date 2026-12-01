@@ -217,11 +217,20 @@ Every field has a sane default except `backends`, which is required.
 
 - **Routing + failover**: reads `model` from the request body (resolved
   through `model_aliases` first, if configured), picks a healthy backend
-  registered for it, and retries a different one on a connection error, 5xx
-  or 429 (up to 3 attempts). A connection failure takes the backend out for
-  15 seconds and three 5xx responses in a row do the same. A 429 or a client
-  disconnect never counts against it. If a stream breaks after it has started,
-  the client connection is aborted so the truncation is visible.
+  registered for it, and tries a different one (up to 3 attempts) only when
+  the first could not have done the work: no connection could be made, or it
+  answered 429, 502, 503 or 504. Once a backend has the request, inferoute
+  never sends it anywhere else, so a generation is never paid for twice: a
+  backend that takes longer than `upstream_timeout` gets the client a `504`,
+  and a `500` is passed straight back. Retries are capped at about 20% of
+  traffic (plus a burst of 10), so a fleet that is failing everything is not
+  hit with three times its load. A connection failure takes the backend out
+  for 15 seconds. Three 5xx responses in a row do the same, but failed
+  requests can never take out more than a third of the backends or the last
+  healthy one for a model, since a request can make an engine fail on
+  purpose. A 429, a slow generation or a client disconnect never counts
+  against a backend. If a stream breaks after it has started, the client
+  connection is aborted so the truncation is visible.
 - **Load balancing** (`load_balancing` in config): how the healthy backends
   for a model share traffic.
   - `round_robin` (default): even rotation. Best when every backend is the
@@ -399,6 +408,10 @@ These defaults changed and can affect an existing deployment:
 - Unknown config fields are rejected at startup. Run `inferouted -check` first.
 - When every backend fails, the client gets the last backend's real status and
   body instead of a generic `502`.
+- A `500` from a backend is now returned to the client instead of being
+  retried on another backend, and a backend that is still generating when
+  `upstream_timeout` runs out gets the client a `504` instead of a retry. Set
+  `upstream_timeout` above your longest non-streaming generation.
 - Semantic cache entries are now separated by caller, model and parameters, so
   entries written by older versions no longer match.
 - The dashboard refuses private gateway addresses in production unless

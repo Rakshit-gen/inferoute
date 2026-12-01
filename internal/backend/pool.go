@@ -74,6 +74,7 @@ type Pool struct {
 	byModel  map[string][]*Backend
 	counters map[string]*atomic.Uint64
 	strategy string
+	ejectMu  sync.Mutex // serializes ejections for failed requests
 }
 
 // NewPool builds a pool from specs. strategy is one of RoundRobin (the
@@ -395,12 +396,43 @@ func (b *Backend) recordProbe(ok bool) {
 // failureThreshold is how many consecutive failed requests eject a backend.
 const failureThreshold = 3
 
-// ReportFailure records a failed request and ejects b at failureThreshold.
+// ReportFailure records a failed request and ejects b at failureThreshold,
+// unless that would take out more than a third of the pool or the last
+// healthy backend for one of b's models. Failed requests can be caused by
+// the request rather than the backend, so they must never be able to empty
+// the pool; only connection failures (MarkUnhealthy) and health checks can.
 func (p *Pool) ReportFailure(b *Backend) {
-	if b.failures.Add(1) >= failureThreshold {
-		b.failures.Store(0)
+	if b.failures.Add(1) < failureThreshold {
+		return
+	}
+	b.failures.Store(0)
+	p.ejectMu.Lock()
+	defer p.ejectMu.Unlock()
+	if p.mayEject(b) {
 		p.MarkUnhealthy(b)
 	}
+}
+
+// mayEject reports whether b can be ejected for failing requests.
+func (p *Pool) mayEject(b *Backend) bool {
+	if !b.Healthy() {
+		return false
+	}
+	ejected := 0
+	for _, o := range p.all {
+		if o != b && !o.Healthy() {
+			ejected++
+		}
+	}
+	if ejected+1 > max(1, len(p.all)/3) {
+		return false
+	}
+	for _, m := range b.Models {
+		if !slices.ContainsFunc(p.byModel[m], func(o *Backend) bool { return o != b && o.Healthy() }) {
+			return false
+		}
+	}
+	return true
 }
 
 // ReportSuccess clears b's consecutive-failure count.
