@@ -58,6 +58,12 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm lint deploy/helm/inferoute
       - run: helm template ci deploy/helm/inferoute > /dev/null
+      - name: monitoring templates
+        run: |
+          set="metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true,metrics.grafanaDashboard.enabled=true"
+          helm lint deploy/helm/inferoute --set "$set"
+          helm template ci deploy/helm/inferoute --set "$set" \
+            --show-only templates/dashboard.yaml | yq '.data["inferoute.json"]' | jq -e '.panels | length > 0'
 
   web:
     runs-on: ubuntu-latest

@@ -1,0 +1,58 @@
+{{- if .Values.metrics.prometheusRule.enabled }}
+{{- $sel := printf "job=%q, namespace=%q" (include "inferoute.name" .) .Release.Namespace }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "inferoute.name" . }}
+  labels:
+    {{- include "inferoute.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: inferoute
+      rules:
+        - alert: InferouteNoHealthyBackends
+          expr: max(inferoute_backend_up{ {{- $sel -}} }) == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: "No replica of {{ include "inferoute.name" . }} sees a healthy backend; every request gets a 503."
+        - alert: InferouteBackendDown
+          # Drained backends report 0 too, so this waits long enough to
+          # outlast a planned restart.
+          expr: max by (backend) (inferoute_backend_up{ {{- $sel -}} }) == 0
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "Backend {{`{{ $labels.backend }}`}} has been out of rotation on every replica for 15 minutes."
+        - alert: InferouteHighErrorRate
+          expr: |
+            sum(rate(inferoute_requests_total{ {{- $sel -}}, status=~"5.."}[10m]))
+              / sum(rate(inferoute_requests_total{ {{- $sel -}} }[10m])) > {{ .Values.metrics.prometheusRule.errorRatio }}
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{`{{ $value | humanizePercentage }}`}} of requests are failing with a 5xx."
+        - alert: InferouteSlowFirstByte
+          expr: |
+            histogram_quantile(0.95, sum by (le, model) (rate(inferoute_time_to_first_byte_seconds_bucket{ {{- $sel -}} }[10m])))
+              > {{ .Values.metrics.prometheusRule.ttfbP95Seconds }}
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "p95 time to first byte for {{`{{ $labels.model }}`}} is {{`{{ $value | humanizeDuration }}`}}."
+        - alert: InferouteShedding
+          expr: sum by (reason) (rate(inferoute_rejected_requests_total{ {{- $sel -}}, reason=~"overloaded|queue_timeout|queue_shed"}[5m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "The gateway is turning requests away ({{`{{ $labels.reason }}`}}); raise max_concurrent_requests or add backends."
+        - alert: InferouteRedisUnreachable
+          expr: max by (component) (inferoute_redis_fallback{ {{- $sel -}} }) == 1
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{`{{ $labels.component }}`}} cannot reach Redis: rate limits are per replica, or token budgets are failing closed."
+{{- end }}

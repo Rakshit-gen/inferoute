@@ -123,3 +123,8 @@ token use and cache outcomes, it has:
 | `inferoute_model_fallbacks_total{from,to}` | Requests a fallback model served. |
 | `inferoute_queue_waiting`, `inferoute_queue_wait_seconds` | Requests waiting for a slot, and how long admitted ones waited. Refusals are in `inferoute_rejected_requests_total` as `overloaded` (queue full), `queue_timeout` and `queue_shed`. |
 | `inferoute_backend_latency_estimate_seconds{backend}` | The peak-EWMA that `least_latency` routes on. 0 until the backend has answered once. |
+
+The Helm chart can install a dashboard for all of these and alerts on the
+important ones; see `metrics` in `deploy/helm/inferoute/values.yaml`. The
+alerts select `job` as the chart's Service name, which is what a
+ServiceMonitor produces. If you scrape another way, adjust the job label.

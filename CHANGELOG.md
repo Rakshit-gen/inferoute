@@ -19,6 +19,8 @@
 - Admin API behind its own `admin_key`: `/admin/state`, drain and undrain a
   backend (kept across reloads), and `/admin/reload` that reports errors.
   `/v1/backends` also shows `drained` and `ejected`.
+- Helm chart: optional ServiceMonitor, PrometheusRule with six alerts,
+  and a Grafana dashboard ConfigMap for the sidecar, all under `metrics`.
 - An end-to-end test that runs the real binary (`-tags e2e`), and fuzz
   tests for the usage meter, cache message parsing and cached-reply id
   rewriting. CI runs both.
