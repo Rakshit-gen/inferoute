@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rakshit-gen/inferoute/internal/admission"
 	"github.com/Rakshit-gen/inferoute/internal/apiauth"
 	"github.com/Rakshit-gen/inferoute/internal/apierr"
 	"github.com/Rakshit-gen/inferoute/internal/backend"
@@ -67,8 +68,8 @@ type Handler struct {
 
 	retries retryBudget // caps retries to a share of traffic
 
-	slots    chan struct{} // nil means no concurrency limit
-	stores   chan struct{} // limits concurrent background cache writes
+	admit    *admission.Queue // nil means no concurrency limit
+	stores   chan struct{}    // limits concurrent background cache writes
 	storesWG sync.WaitGroup
 
 	pool    atomic.Pointer[backend.Pool]
@@ -103,13 +104,22 @@ func New(pool *backend.Pool) *Handler {
 	return h
 }
 
-// SetMaxConcurrent limits requests handled at once; n <= 0 removes the limit.
-// Call it before serving.
-func (h *Handler) SetMaxConcurrent(n int) {
-	h.slots = nil
+// SetMaxConcurrent limits requests handled at once to n, with up to
+// queueSize more waiting at most maxWait for a slot; n <= 0 removes the
+// limit. Call it before serving.
+func (h *Handler) SetMaxConcurrent(n, queueSize int, maxWait time.Duration) {
+	h.admit = nil
 	if n > 0 {
-		h.slots = make(chan struct{}, n)
+		h.admit = admission.New(n, queueSize, maxWait)
 	}
+}
+
+// Queued is how many requests are waiting for a slot.
+func (h *Handler) Queued() int {
+	if h.admit == nil {
+		return 0
+	}
+	return h.admit.Waiting()
 }
 
 // SetPool atomically swaps the backend pool a running Handler routes
@@ -169,16 +179,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Budget == nil {
 		budget = 0
 	}
-	if h.slots != nil {
-		select {
-		case h.slots <- struct{}{}:
-			defer func() { <-h.slots }()
-		default:
-			metrics.Rejected.WithLabelValues("overloaded").Inc()
+	if h.admit != nil {
+		var priority int
+		if policy != nil {
+			priority = policy.Priority
+		}
+		queuedAt := time.Now()
+		release, err := h.admit.Acquire(r.Context(), caller, priority)
+		if err != nil {
+			reason := "overloaded"
+			switch {
+			case errors.Is(err, admission.ErrTimeout):
+				reason = "queue_timeout"
+			case errors.Is(err, admission.ErrShed):
+				reason = "queue_shed"
+			case r.Context().Err() != nil:
+				return // the client left while waiting
+			}
+			metrics.Rejected.WithLabelValues(reason).Inc()
 			w.Header().Set("Retry-After", "1")
 			apierr.Write(w, http.StatusServiceUnavailable, apierr.Server, "overloaded", "the gateway is at capacity")
 			return
 		}
+		defer release()
+		metrics.QueueWait.Observe(time.Since(queuedAt).Seconds())
 	}
 	maxInflight := h.perCaller.max
 	if policy != nil && policy.MaxConcurrent > 0 {

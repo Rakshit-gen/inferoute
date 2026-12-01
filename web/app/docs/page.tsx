@@ -183,12 +183,16 @@ const configFields: [string, React.ReactNode][] = [
     'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP. An address that sends 20 bad keys in a minute gets 429 for the rest of that minute. An entry can also be an object (next row).',
   ],
   [
-    'api_keys[].key, .name, .models, .rate_limit, .budget_tokens, .max_concurrent',
-    'A key with its own policy. "name" labels its token metrics. "models" limits it to those models, checked after model_aliases; anything else gets 403 model_not_allowed and is left out of /v1/models. "rate_limit", "budget_tokens" and "max_concurrent" replace the gateway-wide settings for this key, even when those are off.',
+    'api_keys[].key, .name, .models, .rate_limit, .budget_tokens, .max_concurrent, .priority',
+    'A key with its own policy. "name" labels its token metrics. "models" limits it to those models, checked after model_aliases; anything else gets 403 model_not_allowed and is left out of /v1/models. "rate_limit", "budget_tokens" and "max_concurrent" replace the gateway-wide settings for this key, even when those are off. "priority" (default 0, higher first) orders the admission queue.',
   ],
   [
     'proxy_paths',
     'The paths forwarded to backends. Defaults to /v1/chat/completions, /v1/completions and /v1/embeddings; anything else under /v1/ gets 404, so a backend\'s admin or file routes are never reachable through the gateway.',
+  ],
+  [
+    'max_concurrent_requests, queue_size, queue_timeout',
+    'Requests handled at once (default 1024). Past that, up to queue_size requests wait (default 0, refuse at once) for at most queue_timeout (default 10s). The highest key priority goes first, and callers take turns within a priority. A full queue drops its newest lowest-priority waiter to make room for a higher-priority request.',
   ],
   [
     'max_concurrent_per_caller',
@@ -562,7 +566,7 @@ inferouted -config config.example.json`}</Pre>
           ],
           [
             'inferoute_failovers_total, inferoute_rejected_requests_total, inferoute_cache_writes_total',
-            'Failed backend attempts, requests refused by reason (unauthorized, rate_limited, overloaded), and cache write outcomes.',
+            'Failed backend attempts, requests refused by reason (unauthorized, rate_limited, model_not_allowed, overloaded, queue_timeout, queue_shed), and cache write outcomes.',
           ],
           [
             'inferoute_requests_total{model, backend, status}',

@@ -70,7 +70,7 @@ func main() {
 	h := proxy.New(pool)
 	h.SetAliases(cfg.ModelAliases)
 	h.MaxBodyBytes = cfg.MaxRequestBodyBytes
-	h.SetMaxConcurrent(cfg.MaxConcurrentRequests)
+	h.SetMaxConcurrent(cfg.MaxConcurrentRequests, cfg.QueueSize, time.Duration(cfg.QueueTimeout))
 	h.SetMaxConcurrentPerCaller(cfg.MaxConcurrentPerCaller)
 	h.SetProxyPaths(cfg.ProxyPaths)
 	trusted := cfg.TrustedProxies
@@ -152,6 +152,7 @@ func main() {
 		log.Printf("inferouted: API-key auth enabled (%d key(s))", len(cfg.APIKeys))
 	}
 
+	metrics.RegisterQueue(h.Queued)
 	metrics.RegisterBackends(func() []metrics.BackendState {
 		var out []metrics.BackendState
 		for _, s := range h.CurrentPool().Snapshot() {

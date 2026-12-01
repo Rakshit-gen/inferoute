@@ -205,9 +205,15 @@ type Config struct {
 	TLSKeyFile  string `json:"tls_key_file"`
 	// ShutdownTimeout is how long running requests get to finish on SIGTERM.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
-	// MaxConcurrentRequests sheds requests beyond this many with 503. 0
-	// disables the limit.
+	// MaxConcurrentRequests caps requests handled at once. Beyond it
+	// requests wait in a queue of QueueSize for up to QueueTimeout, then
+	// get 503. 0 disables the limit.
 	MaxConcurrentRequests int `json:"max_concurrent_requests"`
+	// QueueSize is how many requests may wait for a slot. 0 refuses them
+	// at once.
+	QueueSize int `json:"queue_size"`
+	// QueueTimeout is the longest a request waits for a slot.
+	QueueTimeout Duration `json:"queue_timeout"`
 	// MaxConcurrentPerCaller caps requests in flight for one caller (API
 	// key, or client IP without keys); more get 429. 0 disables the cap.
 	MaxConcurrentPerCaller int `json:"max_concurrent_per_caller"`
@@ -312,6 +318,7 @@ func Load(path string) (*Config, error) {
 		RedisTimeout:          Duration(250 * time.Millisecond),
 		MaxRequestBodyBytes:   16 << 20,
 		MaxConcurrentRequests: 1024,
+		QueueTimeout:          Duration(10 * time.Second),
 		ShutdownTimeout:       Duration(30 * time.Second),
 		UpstreamTimeout:       Duration(5 * time.Minute),
 		StreamIdleTimeout:     Duration(2 * time.Minute),
@@ -349,6 +356,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
+	}
+	if cfg.QueueSize < 0 || cfg.QueueTimeout <= 0 {
+		return nil, fmt.Errorf("config %s: queue_size must not be negative and queue_timeout must be positive", path)
 	}
 	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
 		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)

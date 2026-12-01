@@ -8,6 +8,9 @@
   rate limit, token budget and concurrency cap. Plain strings still work.
   A key's limits apply even when the gateway-wide setting is off, and
   reload on `SIGHUP`. Other models get `403 model_not_allowed`.
+- Admission queue: `queue_size` and `queue_timeout` let requests wait for a
+  slot past `max_concurrent_requests`, ordered by key `priority` and fair
+  between callers. Off by default.
 - Metrics for time to first byte, gaps between stream chunks, output tokens
   per second and each backend's latency estimate.
 

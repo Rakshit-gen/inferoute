@@ -645,7 +645,7 @@ func TestShedsLoadAtCapacity(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	url := upstream(t, func(w http.ResponseWriter, r *http.Request) { close(entered); <-release })
 	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
-	h.SetMaxConcurrent(1)
+	h.SetMaxConcurrent(1, 0, 0)
 	done := make(chan struct{})
 	go func() { post(h, modelBody); close(done) }()
 	<-entered
@@ -1025,6 +1025,8 @@ func TestKeyBudgetOverridesTheDefault(t *testing.T) {
 		apiauth.Key{Token: "free"},
 		apiauth.Key{Token: "capped", Policy: apiauth.Policy{Name: "capped", BudgetTokens: 60}},
 	)
+	named := metrics.Tokens.WithLabelValues("m", "a", "capped", "prompt")
+	before := testutil.ToFloat64(named)
 	for i := range 3 {
 		if rec := post(gw, modelBody, "Authorization", "Bearer free"); rec.Code != 200 {
 			t.Fatalf("key without a budget, request %d: %d", i, rec.Code)
@@ -1039,7 +1041,7 @@ func TestKeyBudgetOverridesTheDefault(t *testing.T) {
 	if codes[0] != 200 || codes[1] != 200 || codes[2] != http.StatusTooManyRequests {
 		t.Fatalf("capped key statuses %v, want [200 200 429]", codes)
 	}
-	if got := testutil.ToFloat64(metrics.Tokens.WithLabelValues("m", "a", "capped", "prompt")); got != 80 {
+	if got := testutil.ToFloat64(named) - before; got != 80 {
 		t.Fatalf("tokens under the key's name = %v, want 80", got)
 	}
 }
@@ -1066,4 +1068,65 @@ func TestKeyMaxConcurrentOverridesTheDefault(t *testing.T) {
 	if third.Code != http.StatusTooManyRequests {
 		t.Fatalf("third concurrent request: %d, want 429 at the key's cap of 2", third.Code)
 	}
+}
+
+func TestQueuedRequestRunsWhenASlotFrees(t *testing.T) {
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrent(1, 1, 5*time.Second)
+	first := make(chan int)
+	go func() { first <- post(h, modelBody).Code }()
+	<-entered
+	second := make(chan int)
+	go func() { second <- post(h, modelBody).Code }()
+	for h.Queued() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if third := post(h, modelBody); third.Code != http.StatusServiceUnavailable {
+		t.Fatalf("third with the queue full: %d", third.Code)
+	}
+	release <- struct{}{} // first finishes, second takes its slot
+	<-entered
+	close(release)
+	if a, b := <-first, <-second; a != 200 || b != 200 {
+		t.Fatalf("first %d, second %d; the queued request should have run", a, b)
+	}
+}
+
+func TestQueueGivesThePriorityKeyTheNextSlot(t *testing.T) {
+	entered, release := make(chan string, 4), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- r.Header.Get("X-Who")
+		<-release
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrent(1, 4, 5*time.Second)
+	gw := withKeys(h,
+		apiauth.Key{Token: "batch", Policy: apiauth.Policy{Priority: -1}},
+		apiauth.Key{Token: "user"},
+	)
+	var wg sync.WaitGroup
+	send := func(key string) {
+		wg.Go(func() { post(gw, modelBody, "Authorization", "Bearer "+key, "X-Who", key) })
+	}
+	send("batch")
+	<-entered
+	send("batch")
+	for h.Queued() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	send("user")
+	for h.Queued() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	release <- struct{}{}
+	if next := <-entered; next != "user" {
+		t.Fatalf("next slot went to %q, want the user key", next)
+	}
+	close(release)
+	wg.Wait()
 }

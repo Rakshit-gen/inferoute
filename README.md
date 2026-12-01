@@ -84,6 +84,13 @@ timeout gets you a 504 instead of a second generation somewhere else.
 Retries are capped at about 20% of traffic so a sick fleet is not hit three
 times as hard.
 
+**Admission queue.** Past `max_concurrent_requests`, requests can wait in a
+bounded queue instead of getting an instant 503. Keys with a higher
+`priority` go first, and within one priority callers take turns, so a batch
+job with 500 queued requests does not make an interactive user wait behind
+all of them. When the queue is full, a higher-priority request pushes out
+the newest lowest-priority one.
+
 **Health checks.** A background probe on each backend; only a `2xx` counts.
 Repeated failures eject a backend for a while, but never more than a third
 of them, and never the last one for a model.

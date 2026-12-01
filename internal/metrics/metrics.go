@@ -47,9 +47,14 @@ var (
 		Help: "Failed attempts against a backend that led to a retry or an error.",
 	}, []string{"backend"})
 
+	QueueWait = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "inferoute_queue_wait_seconds",
+		Help:    "Time admitted requests waited for a concurrency slot. Mostly 0 until max_concurrent_requests is reached.",
+		Buckets: []float64{.001, .005, .025, .1, .25, .5, 1, 2.5, 5, 10, 30},
+	})
 	Rejected = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "inferoute_rejected_requests_total",
-		Help: "Requests refused by the gateway, by reason: unauthorized, rate_limited, token_budget, or overloaded.",
+		Help: "Requests refused by the gateway, by reason: unauthorized, rate_limited, token_budget, model_not_allowed, overloaded (queue full or no queue), queue_timeout, or queue_shed.",
 	}, []string{"reason"})
 
 	CacheWrites = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -121,3 +126,11 @@ func (c backendCollector) Collect(ch chan<- prometheus.Metric) {
 
 // RegisterBackends exports the states returned by fn on every scrape.
 func RegisterBackends(fn func() []BackendState) { prometheus.MustRegister(backendCollector(fn)) }
+
+// RegisterQueue exports fn, the number of requests waiting for a slot.
+func RegisterQueue(fn func() int) {
+	prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "inferoute_queue_waiting",
+		Help: "Requests waiting for a concurrency slot.",
+	}, func() float64 { return float64(fn()) }))
+}
