@@ -186,7 +186,7 @@ one). Plain-English rundown of each section:
 | Field | What it does |
 |---|---|
 | `listen_addr` | The address inferoute itself listens on, e.g. `:8081`. |
-| `health_check_path`, `health_check_interval` | Which path to `GET` on each backend to check it's alive, and how often. |
+| `health_check_path`, `health_check_interval` | Which path to `GET` on each backend to check it's alive, and how often. Only a `2xx` counts as healthy. The default `/` works for Ollama; use `/health` for vLLM and SGLang. |
 | `backends` | The list of servers to route to. Each entry is `{name, url, models, path_prefix, api_key, weight}` — `models` is the list of model names that backend can serve (two backends listing the same model get load-balanced between); `path_prefix` is prepended to the client's request path for backends that mount their API under a path (e.g. Groq's OpenAI-compatible endpoint lives under `/openai`, so `path_prefix: "/openai"` turns a client's `/v1/chat/completions` into `/openai/v1/chat/completions`); `api_key`, if set, is sent as that backend's `Authorization: Bearer` header, overriding whatever the client sent — for gatewaying a hosted provider behind a key callers shouldn't need to know; `weight` biases the `weighted` load-balancing strategy toward beefier backends (default 1, ignored by the other strategies). All optional. |
 | `load_balancing` | How to pick a backend among the healthy ones for a model: `round_robin` (default, even rotation), `least_pending` (fewest in-flight requests: best when request durations vary a lot), `weighted` (random, biased by each backend's `weight`), or `prefix_affinity` (send a chat request to the backend that already served the longest part of its conversation, so the engine's prefix cache is reused). |
 | `rate_limit.enabled` | Turn per-API-key rate limiting on or off. Off by default. |
@@ -210,6 +210,8 @@ one). Plain-English rundown of each section:
 | `upstream_timeout` | How long to wait for a backend's response headers, which for a non-streaming request is the whole generation. Defaults to `5m`. |
 | `stream_idle_timeout` | Longest allowed gap between response chunks. Defaults to `2m`. |
 | `shutdown_timeout` | How long running requests get to finish after `SIGTERM`. Defaults to `30s`. |
+| `shutdown_drain_delay` | How long `/readyz` answers `503` after `SIGTERM` before the listener closes, so a load balancer stops sending traffic first. Defaults to `0s`; the Helm chart sets `5s`. |
+| `tls_cert_file`, `tls_key_file` | Serve HTTPS directly from these PEM files. Both or neither. |
 | `cache.ttl`, `cache.lookup_timeout` | How long an entry may be served (default `24h`, `0s` keeps it indefinitely) and the limit on the lookup made before each request (default `2s`). Expired entries are deleted from NuclaDB in the background. |
 | `usage.budget_tokens`, `.budget_window` | Tokens (prompt + completion, as the backend reports them) each caller may use per window, e.g. `1000000` per `24h` (the default window). `0`, the default, means no budget. A caller is an API key, or a client IP when `api_keys` is empty. Windows line up with the Unix epoch, so every instance agrees on when they reset. |
 | `usage.redis_addr` | Leave empty to count budgets per instance. Set to a Redis `host:port` or `redis://` URL to share them across instances. If Redis goes down, each instance counts on its own until it is back and then writes what it counted into Redis. `inferoute_redis_fallback{component}` is 1 during an outage. |
@@ -243,7 +245,7 @@ Every field has a sane default except `backends`, which is required.
   - `round_robin` (default): even rotation. Best when every backend is the
     same size and requests cost about the same.
   - `least_pending`: send each request to the backend with the fewest
-    in-flight requests right now. Best when request durations vary a lot
+    in-flight requests right now, per unit of `weight`. Best when request durations vary a lot
     (a long generation on one backend won't keep drawing new requests to
     it) or when backends have uneven capacity.
   - `weighted`: random, biased by each backend's `weight` (default 1). Put
@@ -257,9 +259,12 @@ Every field has a sane default except `backends`, which is required.
     longest prefix, as long as that backend has no more than 1.25x the
     average in-flight requests. Past that it goes to the next best backend
     (consistent hashing with bounded loads), so one shared system prompt
-    can't pin all traffic to one box. Ties go to the least busy backend.
-    Requests without `messages` use `least_pending`. Each gateway instance
-    learns from its own traffic; nothing is shared between instances.
+    can't pin all traffic to one box. A match on the system prompt alone
+    doesn't count. Ties go to a hash of the conversation's opening (through
+    its first user message), among backends within one request of the least
+    busy, so gateway replicas that share no state still agree on where a
+    conversation lives, and a reload keeps what each backend has seen.
+    Requests without `messages` use `least_pending`.
 - **Streaming**: SSE responses are flushed to the client chunk-by-chunk as
   the backend produces them, not buffered.
 - **Model aliasing** (`model_aliases` in config): let callers request a
@@ -283,7 +288,8 @@ Every field has a sane default except `backends`, which is required.
   `Cache-Control: no-store` or `no-cache` skips the cache.
 - **Config hot-reload**: `SIGHUP` reloads `backends`, `load_balancing`,
   `model_aliases`, `api_keys` and the health-check settings from the config file without dropping in-flight requests or restarting
-  the process.
+  the process. A backend that keeps its name and URL keeps its health,
+  ejection, in-flight count and prefix memory.
 - **Token accounting** (`usage` in config): inferoute reads the `usage`
   object backends return, from the JSON body or the final SSE chunk, without
   buffering the stream. `/metrics` counts prompt and completion tokens per
@@ -357,19 +363,26 @@ message prefixes, charges 20 ms per request plus 25 ms per 1000 prompt
 characters it has not cached, and runs 8 requests at once (more queue).
 That is a model of vLLM-style prefix caching, not a GPU measurement; it
 shows how much of each prompt lands on a backend that already has it.
-Medians of 3 runs:
+Medians of 5 runs:
 
 | Distinct conversations | Prefix hit | Mean | p50 | p99 | Busiest backend |
 |---|---|---|---|---|---|
-| `round_robin`     | 71.1% | 52.1 ms | 43.8 ms | 115 ms | 25.0% |
-| `least_pending`   | 85.1% | 35.1 ms | 26.5 ms | 108 ms | 25.6% |
-| `prefix_affinity` | 93.5% | 28.1 ms | 26.6 ms | 58 ms  | 25.6% |
+| `round_robin`     | 71.5% | 52.6 ms | 44.9 ms | 115 ms  | 25.0% |
+| `least_pending`   | 83.1% | 37.5 ms | 26.7 ms | 109 ms  | 25.6% |
+| `prefix_affinity` | 93.5% | 28.9 ms | 27.0 ms | 52.2 ms | 25.3% |
 
 | Same opening messages in every conversation | Prefix hit | Mean | p50 | p99 | Busiest backend |
 |---|---|---|---|---|---|
-| `round_robin`     | 78.8% | 44.0 ms | 42.3 ms | 99.6 ms | 25.0% |
-| `least_pending`   | 88.2% | 32.1 ms | 26.2 ms | 91.4 ms | 25.5% |
-| `prefix_affinity` | 94.9% | 26.5 ms | 26.4 ms | 46.2 ms | 25.2% |
+| `round_robin`     | 78.9% | 44.8 ms | 42.3 ms | 100 ms  | 25.0% |
+| `least_pending`   | 86.6% | 34.6 ms | 26.5 ms | 91.9 ms | 25.5% |
+| `prefix_affinity` | 94.8% | 27.6 ms | 26.4 ms | 52.2 ms | 26.8% |
+
+The p99 of the second table moved from 46.2 ms to 52.2 ms when ties stopped
+going to the least busy backend, the cost of replicas agreeing. With three
+gateway replicas and each turn sent to one at random, 94 to 97% of
+follow-up turns reached the backend that served the previous one (3 runs of
+100 six-turn conversations against local mock backends; random placement
+would give 33%), and 30 of 30 conversations stayed put across a `SIGHUP`.
 
 The hit rates for the other strategies are high because the ~2 KB system
 prompt is shared and quickly cached everywhere; the difference is in the
@@ -421,6 +434,9 @@ These defaults changed and can affect an existing deployment:
 - Unknown config fields are rejected at startup. Run `inferouted -check` first.
 - When every backend fails, the client gets the last backend's real status and
   body instead of a generic `502`.
+- Health checks now need a `2xx`. A backend whose `health_check_path`
+  answers `404` (vLLM at `/`) or `401` stays down; the log names it. Point
+  `health_check_path` at `/health` for vLLM and SGLang.
 - Only `proxy_paths` are forwarded. Anything else under `/v1/` (files,
   fine-tuning, a backend's own admin routes) now gets `404`; list it in
   `proxy_paths` if you relied on it.
@@ -454,9 +470,8 @@ on a hit — with real cache-hit/cache-miss behavior confirmed against a live
 NuclaDB instance and real Redis, not fakes.
 
 Not yet built: true latency-aware routing
-(`least_pending` approximates it), sharing `prefix_affinity`'s prefix memory
-across gateway instances, and TLS termination (put it behind a reverse
-proxy for that today).
+(`least_pending` approximates it), and sharing `prefix_affinity`'s prefix memory
+across gateway instances (replicas agree through hashing instead).
 
 See tests in `internal/backend`, `internal/proxy`, `internal/cache`, and
 `internal/ratelimit` for the behavior that's actually verified.

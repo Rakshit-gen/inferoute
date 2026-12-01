@@ -112,7 +112,7 @@ func TestRejectsBadRateLimit(t *testing.T) {
 func TestRejectsBadCache(t *testing.T) {
 	ok := `"enabled":true,"nucladb_addr":"https://n","embedding_backend_addr":"http://localhost:1","embedding_model":"m"`
 	keys := `"api_keys":["k"],`
-	wantErr(t, `{`+keys+`"cache":{"enabled":true,"nucladb_addr":"n:1","embedding_backend_addr":"http://e","embedding_model":"m"},`+oneBackend+`}`, "nucladb_addr")
+	wantErr(t, `{`+keys+`"cache":{"enabled":true,"nucladb_addr":"n:1","embedding_backend_addr":"http://localhost:1","embedding_model":"m"},`+oneBackend+`}`, "nucladb_addr")
 	wantErr(t, `{`+keys+`"cache":{`+ok+`,"max_distance":3},`+oneBackend+`}`, "max_distance")
 	wantErr(t, `{`+keys+`"cache":{`+ok+`,"mode":"fuzzy"},`+oneBackend+`}`, "cache.mode")
 	wantErr(t, `{`+keys+`"cache":{"enabled":true,"nucladb_addr":"http://nucladb:8080","embedding_backend_addr":"http://localhost:1","embedding_model":"m"},`+oneBackend+`}`, "allow_plaintext")

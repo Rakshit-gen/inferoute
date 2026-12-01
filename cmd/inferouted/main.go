@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -61,7 +62,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := buildPool(ctx, cfg)
+	pool, err := buildPool(ctx, cfg, nil)
 	if err != nil {
 		log.Fatalf("inferouted: %v", err)
 	}
@@ -169,9 +170,31 @@ func main() {
 	if err != nil {
 		log.Fatalf("inferouted: %v", err)
 	}
-	log.Printf("inferouted: listening on %s, routing to %d backend(s)", ln.Addr(), len(cfg.Backends))
+	if cfg.TLSCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			log.Fatalf("inferouted: loading TLS certificate: %v", err)
+		}
+		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}})
+	}
+	log.Printf("inferouted: listening on %s (tls %v), routing to %d backend(s)", ln.Addr(), cfg.TLSCertFile != "", len(cfg.Backends))
 	srv := newServer(withRequestLog(withSecurityHeaders(withCORS(a.routes(), cfg.CORSOrigins)), cfg.TrustedProxies))
-	if err := serve(ctx, srv, ln, time.Duration(cfg.ShutdownTimeout), h.Drain); err != nil {
+
+	// On SIGTERM /readyz fails first, and shutdown starts shutdown_drain_delay
+	// later, so a load balancer stops sending traffic before the listener
+	// closes.
+	serveCtx, stopServing := context.WithCancel(context.Background())
+	defer stopServing()
+	go func() {
+		<-ctx.Done()
+		a.draining.Store(true)
+		if d := time.Duration(cfg.ShutdownDrainDelay); d > 0 {
+			log.Printf("inferouted: draining for %s before shutdown", d)
+			time.Sleep(d)
+		}
+		stopServing()
+	}()
+	if err := serve(serveCtx, srv, ln, time.Duration(cfg.ShutdownTimeout), h.Drain); err != nil {
 		log.Fatalf("inferouted: %v", err)
 	}
 	log.Printf("inferouted: stopped")

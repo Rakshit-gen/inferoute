@@ -791,12 +791,15 @@ func TestNoStoreBypassesCache(t *testing.T) {
 }
 
 func TestMessagePrefixesMatchAcrossTurns(t *testing.T) {
-	turn1 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"}]`))
-	turn2 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]`))
+	turn1, a1 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"}]`))
+	turn2, a2 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]`))
 	if len(turn1) != 2 || len(turn2) != 4 || turn1[1] != turn2[1] {
 		t.Fatalf("turn 2 does not extend turn 1: %v %v", turn1, turn2)
 	}
-	if messagePrefixes(json.RawMessage(`"not a list"`)) != nil {
+	if a1 != 1 || a2 != 1 || turn1[a1] != turn2[a2] {
+		t.Fatalf("anchors %d, %d do not cover the same opening", a1, a2)
+	}
+	if p, _ := messagePrefixes(json.RawMessage(`"not a list"`)); p != nil {
 		t.Fatal("non-list messages produced prefixes")
 	}
 }

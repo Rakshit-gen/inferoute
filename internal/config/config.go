@@ -149,6 +149,12 @@ type Config struct {
 	ProxyPaths []string `json:"proxy_paths"`
 	// MaxRequestBodyBytes rejects larger request bodies with 413.
 	MaxRequestBodyBytes int64 `json:"max_request_body_bytes"`
+	// ShutdownDrainDelay is how long /readyz fails after SIGTERM before the
+	// listener closes, so load balancers stop routing here first.
+	ShutdownDrainDelay Duration `json:"shutdown_drain_delay"`
+	// TLSCertFile and TLSKeyFile serve HTTPS directly when both are set.
+	TLSCertFile string `json:"tls_cert_file"`
+	TLSKeyFile  string `json:"tls_key_file"`
 	// ShutdownTimeout is how long running requests get to finish on SIGTERM.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
 	// MaxConcurrentRequests sheds requests beyond this many with 503. 0
@@ -298,6 +304,12 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
 		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)
+	}
+	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
+		return nil, fmt.Errorf("config %s: tls_cert_file and tls_key_file must be set together", path)
+	}
+	if cfg.ShutdownDrainDelay < 0 {
+		return nil, fmt.Errorf("config %s: shutdown_drain_delay must not be negative", path)
 	}
 	if cfg.ProxyPaths == nil {
 		cfg.ProxyPaths = []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}

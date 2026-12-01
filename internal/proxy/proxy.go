@@ -227,8 +227,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer metrics.ObserveDuration(model, start)
 
 	var prefixes []uint64
+	var anchor int
 	if pool.Strategy() == backend.PrefixAffinity {
-		prefixes = messagePrefixes(parsed.Messages)
+		prefixes, anchor = messagePrefixes(parsed.Messages)
 	}
 
 	var messages []cache.Message
@@ -303,7 +304,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			metrics.Rejected.WithLabelValues("retry_budget").Inc()
 			break // retrying everything would multiply load on a struggling fleet
 		}
-		b, release, err := pool.NextFor(model, prefixes, tried...)
+		b, release, err := pool.NextFor(model, prefixes, anchor, tried...)
 		if err != nil {
 			if attempt > 0 {
 				break // every available backend has been tried
@@ -531,16 +532,26 @@ func (h *Handler) Drain(ctx context.Context) {
 // messagePrefixes hashes each prefix of a chat request's messages, for
 // prefix-affinity routing. A conversation's next turn repeats every earlier
 // message, so its prefixes match the ones its previous turn was routed with.
-func messagePrefixes(raw json.RawMessage) []uint64 {
+// messagePrefixes hashes every prefix of a messages array, and returns the
+// index of the first user message: the end of the conversation's opening,
+// which every later turn shares.
+func messagePrefixes(raw json.RawMessage) (prefixes []uint64, anchor int) {
 	var msgs []json.RawMessage
 	if json.Unmarshal(raw, &msgs) != nil {
-		return nil
+		return nil, 0
 	}
 	parts := make([][]byte, len(msgs))
+	anchor = -1
 	for i, m := range msgs {
 		parts[i] = m
+		var role struct {
+			Role string `json:"role"`
+		}
+		if anchor < 0 && json.Unmarshal(m, &role) == nil && role.Role == "user" {
+			anchor = i
+		}
 	}
-	return backend.HashPrefixes(parts)
+	return backend.HashPrefixes(parts), max(anchor, 0)
 }
 
 func bypassesCache(r *http.Request) bool {

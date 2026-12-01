@@ -239,3 +239,14 @@ func TestUsageReportsCallersBudget(t *testing.T) {
 		t.Fatalf("resets_at %q: %v", got.ResetsAt, err)
 	}
 }
+
+func TestReadyzFailsWhileDraining(t *testing.T) {
+	a := testApp(t)
+	if rec := get(a.routes(), "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("before SIGTERM: %d", rec.Code)
+	}
+	a.draining.Store(true)
+	if rec := get(a.routes(), "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("while draining: %d", rec.Code)
+	}
+}

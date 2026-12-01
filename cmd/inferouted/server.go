@@ -34,6 +34,8 @@ type app struct {
 
 	// proxied is h wrapped with rate limiting, when enabled.
 	proxied http.Handler
+	// draining is set on SIGTERM so /readyz sends traffic elsewhere.
+	draining atomic.Bool
 }
 
 // routes builds the HTTP API. Everything under /v1 and /metrics sits behind
@@ -53,7 +55,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("/metrics", gated)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if !a.h.CurrentPool().AnyHealthy() {
+		if a.draining.Load() || !a.h.CurrentPool().AnyHealthy() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
@@ -137,11 +139,12 @@ func (a *app) models(w http.ResponseWriter, r *http.Request) {
 
 // buildPool creates a pool for cfg and learns its real health before it
 // receives any traffic.
-func buildPool(ctx context.Context, cfg *config.Config) (*backend.Pool, error) {
+func buildPool(ctx context.Context, cfg *config.Config, old *backend.Pool) (*backend.Pool, error) {
 	pool, err := backend.NewPool(cfg.Backends, cfg.LoadBalancing)
 	if err != nil {
 		return nil, err
 	}
+	pool.Inherit(old)
 	pool.HealthTimeout = time.Duration(cfg.HealthCheckTimeout)
 	pool.CheckAll(ctx, cfg.HealthCheckPath)
 	return pool, nil
@@ -161,7 +164,7 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	if err != nil {
 		return err
 	}
-	pool, err := buildPool(ctx, cfg)
+	pool, err := buildPool(ctx, cfg, a.h.CurrentPool())
 	if err != nil {
 		return err
 	}
