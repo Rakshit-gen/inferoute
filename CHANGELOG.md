@@ -11,6 +11,8 @@
 - Admission queue: `queue_size` and `queue_timeout` let requests wait for a
   slot past `max_concurrent_requests`, ordered by key `priority` and fair
   between callers. Off by default.
+- `model_fallbacks`: serve another model while every backend for the
+  requested one is down. Marked with `X-Inferoute-Fallback`.
 - Metrics for time to first byte, gaps between stream chunks, output tokens
   per second and each backend's latency estimate.
 

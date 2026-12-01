@@ -175,6 +175,10 @@ const configFields: [string, React.ReactNode][] = [
     'Maps a requested model name onto one your backends actually serve, for example {"gpt-4": "llama3"}. Empty by default (no aliasing).',
   ],
   [
+    'model_fallbacks',
+    'Maps a served model to others to use, in order, while none of its backends is healthy, for example {"llama3-70b": ["llama3-8b"]}. The first fallback with a healthy backend that the caller\'s key may use serves the request, and the response carries X-Inferoute-Fallback.',
+  ],
+  [
     'cors_origins',
     'Browser origins allowed to call the HTTP API directly. ["*"] allows any origin. Empty, the default, allows none. Non-browser clients send no Origin header and are never affected.',
   ],
@@ -466,7 +470,7 @@ inferouted -config config.example.json`}</Pre>
       <H2 id="reload">Changing config without downtime</H2>
       <P>
         Sending the process a <Code>SIGHUP</Code> reloads the <Code>backends</Code>,{' '}
-        <Code>load_balancing</Code>, <Code>model_aliases</Code>, <Code>api_keys</Code>, and health-check settings
+        <Code>load_balancing</Code>, <Code>model_aliases</Code>, <Code>model_fallbacks</Code>, <Code>api_keys</Code>, and health-check settings
         from the same file, with no restart and no dropped in-flight requests. This is how you add or
         drain a backend, or switch strategy, in production.
       </P>

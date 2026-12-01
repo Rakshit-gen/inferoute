@@ -182,6 +182,9 @@ type Config struct {
 	// actually serve, e.g. {"gpt-4": "llama3"} routes gpt-4 requests to
 	// whatever backend lists "llama3".
 	ModelAliases map[string]string `json:"model_aliases"`
+	// ModelFallbacks maps a served model to others to use, in order, when
+	// none of its backends is healthy. Reloaded on SIGHUP.
+	ModelFallbacks map[string][]string `json:"model_fallbacks"`
 	// CORSOrigins is the list of browser origins allowed to call the HTTP
 	// API (the dashboard at web/, plus the playground's POST). A single "*"
 	// entry allows any origin. Empty, the default, allows none.
@@ -447,6 +450,16 @@ func Load(path string) (*Config, error) {
 	for alias, target := range cfg.ModelAliases {
 		if !served[target] {
 			return nil, fmt.Errorf("config %s: model_aliases[%q] points at %q, which no backend serves", path, alias, target)
+		}
+	}
+	for model, fbs := range cfg.ModelFallbacks {
+		if !served[model] {
+			return nil, fmt.Errorf("config %s: model_fallbacks has %q, which no backend serves (use the served name, not an alias)", path, model)
+		}
+		for _, fb := range fbs {
+			if !served[fb] || fb == model {
+				return nil, fmt.Errorf("config %s: model_fallbacks[%q] lists %q, which must be a different model a backend serves", path, model, fb)
+			}
 		}
 	}
 	for i, k := range cfg.APIKeys {

@@ -198,3 +198,15 @@ func TestAPIKeyObjectsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestModelFallbacksMustBeServed(t *testing.T) {
+	back := `"backends":[{"name":"a","url":"http://a:1","models":["big","small"]}]`
+	if _, err := load(t, `{"model_fallbacks":{"big":["small"]},`+back+`}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, fb := range []string{`{"big":["nope"]}`, `{"nope":["small"]}`, `{"big":["big"]}`} {
+		if _, err := load(t, `{"model_fallbacks":`+fb+`,`+back+`}`); err == nil {
+			t.Errorf("%s accepted", fb)
+		}
+	}
+}

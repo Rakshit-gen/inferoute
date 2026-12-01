@@ -499,6 +499,11 @@ func (p *Pool) AnyHealthy() bool { return slices.ContainsFunc(p.all, (*Backend).
 // Serves reports whether any backend is configured for model.
 func (p *Pool) Serves(model string) bool { return len(p.byModel[model]) > 0 }
 
+// HealthyFor reports whether any backend serving model can take traffic.
+func (p *Pool) HealthyFor(model string) bool {
+	return slices.ContainsFunc(p.byModel[model], (*Backend).Healthy)
+}
+
 // Models returns every model name any backend in the pool serves, sorted
 // and de-duplicated. Backs the OpenAI-compatible GET /v1/models.
 func (p *Pool) Models() []string {

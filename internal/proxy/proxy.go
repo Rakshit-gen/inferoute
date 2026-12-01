@@ -74,6 +74,9 @@ type Handler struct {
 
 	pool    atomic.Pointer[backend.Pool]
 	aliases atomic.Pointer[map[string]string] // requested model -> model backends actually serve
+	// fallbacks lists, per served model, the models to use instead while
+	// it has no healthy backend.
+	fallbacks atomic.Pointer[map[string][]string]
 }
 
 func New(pool *backend.Pool) *Handler {
@@ -101,6 +104,7 @@ func New(pool *backend.Pool) *Handler {
 	h.pool.Store(pool)
 	empty := map[string]string{}
 	h.aliases.Store(&empty)
+	h.fallbacks.Store(&map[string][]string{})
 	return h
 }
 
@@ -132,6 +136,9 @@ func (h *Handler) CurrentPool() *backend.Pool { return h.pool.Load() }
 
 // SetAliases atomically swaps the requested-model -> served-model map.
 func (h *Handler) SetAliases(aliases map[string]string) { h.aliases.Store(&aliases) }
+
+// SetFallbacks replaces the model fallbacks; safe to call while serving.
+func (h *Handler) SetFallbacks(fallbacks map[string][]string) { h.fallbacks.Store(&fallbacks) }
 
 // Aliases returns the current requested-model -> served-model map, for
 // introspection.
@@ -261,6 +268,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metrics.RequestsTotal.WithLabelValues("unknown", "none", "404").Inc()
 		apierr.Write(w, http.StatusNotFound, apierr.InvalidRequest, "model_not_found", "no backend serves this model")
 		return
+	}
+	if fbs := (*h.fallbacks.Load())[model]; len(fbs) > 0 && !pool.HealthyFor(model) {
+		for _, fb := range fbs {
+			if policy.AllowsModel(fb) && pool.HealthyFor(fb) {
+				metrics.Fallbacks.WithLabelValues(model, fb).Inc()
+				w.Header().Set("X-Inferoute-Fallback", model+" -> "+fb)
+				model = fb
+				body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
+				break
+			}
+		}
 	}
 	defer metrics.ObserveDuration(model, start)
 

@@ -77,6 +77,11 @@ turn back to the same place, unless that backend has more than 1.25x the
 average load. Separate gateway replicas nearly always make the same choice
 without sharing any state. In the benchmark below this halves p99.
 
+**Model fallbacks.** `model_fallbacks` names models to use while every
+backend for the requested one is down, for example the 8B model while the
+70B pool restarts. The response says so in `X-Inferoute-Fallback`, and a
+key can only fall back to models it is allowed to use.
+
 **Failover that does not double-bill.** A request is tried on another
 backend only if the first one could not have started on it (connection
 refused, 429, 502, 503, 504). Once a backend has a request, it keeps it. A

@@ -47,6 +47,10 @@ var (
 		Help: "Failed attempts against a backend that led to a retry or an error.",
 	}, []string{"backend"})
 
+	Fallbacks = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "inferoute_model_fallbacks_total",
+		Help: "Requests served by a fallback model because the requested one had no healthy backend.",
+	}, []string{"from", "to"})
 	QueueWait = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "inferoute_queue_wait_seconds",
 		Help:    "Time admitted requests waited for a concurrency slot. Mostly 0 until max_concurrent_requests is reached.",

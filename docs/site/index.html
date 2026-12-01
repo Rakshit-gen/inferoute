@@ -256,7 +256,7 @@ $ inferouted -h                            <span class="dim"># prints usage and 
         config file, it starts listening, <code>Ctrl-C</code> (or
         <code>SIGTERM</code>) shuts it down cleanly. A <code>SIGHUP</code>
         reloads <code>backends</code>, <code>load_balancing</code>,
-        <code>model_aliases</code>, <code>api_keys</code> and the health-check settings from
+        <code>model_aliases</code>, <code>model_fallbacks</code>, <code>api_keys</code> and the health-check settings from
         the same file without restarting or dropping in-flight requests:
       </p>
       <pre><code>$ kill -HUP $(pgrep inferouted)</code></pre>
@@ -287,6 +287,7 @@ $ inferouted -h                            <span class="dim"># prints usage and 
         <tr><td><code>cache.ttl</code>, <code>.encryption_key</code></td><td>How long an entry may be served (default <code>24h</code>), and an optional key that seals stored responses with AES-GCM per caller. Prompts are never stored, only hashes.</td></tr>
         <tr><td><code>cache.tenant_id</code></td><td>NuclaDB tenant inferoute's cache vectors are stored under.</td></tr>
         <tr><td><code>model_aliases</code></td><td>Maps a requested model name to one your backends actually serve, e.g. <code>{"gpt-4": "llama3"}</code>.</td></tr>
+        <tr><td><code>model_fallbacks</code></td><td>Maps a served model to others to use, in order, while none of its backends is healthy, e.g. <code>{"llama3-70b": ["llama3-8b"]}</code>. The response carries <code>X-Inferoute-Fallback</code>.</td></tr>
         <tr><td><code>api_keys</code></td><td>Allowlist of bearer tokens. An entry is a string, or an object with <code>key</code> plus that key's own <code>name</code>, <code>models</code> allowlist (checked after aliases; others get <code>403 model_not_allowed</code>), <code>rate_limit</code>, <code>budget_tokens</code> and <code>max_concurrent</code>, which replace the gateway-wide settings for that key, and a queue <code>priority</code>.</td></tr>
         <tr><td><code>usage.budget_tokens</code>, <code>.budget_window</code></td><td>Tokens (prompt + completion, as reported by the backend) each caller may use per window (default <code>24h</code>). <code>0</code>, the default, means no budget. Over it, requests get <code>429 token_budget_exceeded</code> until the window resets.</td></tr>
         <tr><td><code>usage.redis_addr</code></td><td>Share budgets across instances through Redis. Empty counts per instance. During a Redis outage each instance counts locally and writes it back on recovery.</td></tr>

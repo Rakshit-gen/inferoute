@@ -8,7 +8,7 @@ rejected, so run `inferouted -check -config your.json` after editing.
 String values for keys (`api_keys`, `backends[].api_key`, `cache.*_api_key`,
 `cache.encryption_key`) may use `${VAR}` to read from the environment.
 
-`SIGHUP` reloads `backends`, `load_balancing`, `model_aliases`, `api_keys`
+`SIGHUP` reloads `backends`, `load_balancing`, `model_aliases`, `model_fallbacks`, `api_keys`
 and the health-check settings. Everything else needs a restart.
 
 | Field | What it does |
@@ -28,6 +28,7 @@ and the health-check settings. Everything else needs a restart.
 | `cache.encryption_key` | Encrypts stored responses with AES-GCM under a key derived per scope. Prompts are never stored either way, only hashes of them. Supports `${VAR}`. |
 | `cache.tenant_id` | The NuclaDB tenant inferoute's cache vectors are stored under. |
 | `model_aliases` | Maps a requested model name to the one your backends actually serve, e.g. `{"gpt-4": "llama3"}` routes `gpt-4` requests to whatever backend lists `llama3`. Empty by default (no aliasing). |
+| `model_fallbacks` | Maps a served model to others to use, in order, while none of its backends is healthy, e.g. `{"llama3-70b": ["llama3-8b"]}`. The first fallback that has a healthy backend and that the caller's key may use serves the request; the response carries `X-Inferoute-Fallback: llama3-70b -> llama3-8b` and the backend's own `model` field. Use served names, not aliases. Reloaded on `SIGHUP`. |
 | `cors_origins` | Browser origins allowed to call the HTTP API directly. `["*"]` allows any origin; otherwise list each exactly. Empty by default, which allows none. The `web/` dashboard calls gateways from its server and does not need an entry. Non-browser clients send no `Origin` and are unaffected. |
 | `api_keys` | Allowlist of bearer tokens. When non-empty, every `/v1/*` route and `/metrics` require a listed `Authorization: Bearer <key>` and answer `401` otherwise. `/healthz`, `/readyz` and `/docs` stay public. Empty (the default) leaves the gateway open. Values may use `${VAR}`. Reloaded on `SIGHUP`. An address that sends 20 bad keys in a minute gets `429` for the rest of that minute. An entry can be a string, or an object that also sets that key's own limits (next row). |
 | `api_keys[].key`, `.name`, `.models`, `.rate_limit`, `.budget_tokens`, `.max_concurrent`, `.priority` | `key` is the token. `name` labels the key's token metrics and must be unique (unnamed keys show the first 12 hex characters of their hash). `models` limits the key to those models, checked after `model_aliases`, so an alias cannot get around it; other models get `403 model_not_allowed`, and `/v1/models` lists only what the key may use. `rate_limit` (`requests_per_second`, `burst`), `budget_tokens` and `max_concurrent` replace the gateway-wide `rate_limit`, `usage.budget_tokens` and `max_concurrent_per_caller` for this key; they apply even when the gateway-wide setting is off, and they reload on `SIGHUP`. `priority` (default `0`, higher first, negative allowed) orders the admission queue. |
@@ -90,5 +91,6 @@ token use and cache outcomes, it has:
 | `inferoute_time_to_first_byte_seconds{model,backend,stream}` | From sending the request to the backend until the first byte of its answer. For a stream this is time to first token. |
 | `inferoute_stream_chunk_interval_seconds{model}` | Gaps between chunks of a streamed answer: the inter-token latency a user sees. |
 | `inferoute_output_tokens_per_second{model,backend}` | Completion tokens over the time from first byte to last, for streams whose backend reported usage. |
+| `inferoute_model_fallbacks_total{from,to}` | Requests a fallback model served. |
 | `inferoute_queue_waiting`, `inferoute_queue_wait_seconds` | Requests waiting for a slot, and how long admitted ones waited. Refusals are in `inferoute_rejected_requests_total` as `overloaded` (queue full), `queue_timeout` and `queue_shed`. |
 | `inferoute_backend_latency_estimate_seconds{backend}` | The peak-EWMA that `least_latency` routes on. 0 until the backend has answered once. |

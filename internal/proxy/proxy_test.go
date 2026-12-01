@@ -1130,3 +1130,59 @@ func TestQueueGivesThePriorityKeyTheNextSlot(t *testing.T) {
 	close(release)
 	wg.Wait()
 }
+
+// modelServer answers health checks with healthy, and echoes the model it
+// was asked for.
+func modelServer(t *testing.T, healthy bool) string {
+	return upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			if !healthy {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			return
+		}
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		fmt.Fprintf(w, `{"model":%q}`, req.Model)
+	})
+}
+
+func TestFallsBackWhenTheModelHasNoHealthyBackend(t *testing.T) {
+	pool := testPool(t,
+		config.Backend{Name: "big", URL: modelServer(t, false), Models: []string{"llama-70b"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"llama-8b"}},
+		config.Backend{Name: "tiny", URL: modelServer(t, true), Models: []string{"llama-1b"}},
+	)
+	pool.CheckAll(context.Background(), "/health")
+	h := New(pool)
+	h.SetFallbacks(map[string][]string{"llama-70b": {"llama-8b", "llama-1b"}})
+
+	rec := post(h, `{"model":"llama-70b"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"llama-8b"`) || rec.Header().Get("X-Inferoute-Fallback") != "llama-70b -> llama-8b" {
+		t.Fatalf("status %d, body %s, header %q", rec.Code, rec.Body, rec.Header().Get("X-Inferoute-Fallback"))
+	}
+
+	// A key that may not use the first fallback gets the next one.
+	gw := withKeys(h, apiauth.Key{Token: "k", Policy: apiauth.Policy{Models: []string{"llama-70b", "llama-1b"}}})
+	if rec := post(gw, `{"model":"llama-70b"}`, "Authorization", "Bearer k"); !strings.Contains(rec.Body.String(), `"llama-1b"`) {
+		t.Fatalf("restricted key got %d %s", rec.Code, rec.Body)
+	}
+	// One with no allowed fallback gets the usual 503.
+	gw = withKeys(h, apiauth.Key{Token: "k", Policy: apiauth.Policy{Models: []string{"llama-70b"}}})
+	if rec := post(gw, `{"model":"llama-70b"}`, "Authorization", "Bearer k"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("key without fallbacks: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestNoFallbackWhileTheModelIsHealthy(t *testing.T) {
+	pool := testPool(t,
+		config.Backend{Name: "big", URL: modelServer(t, true), Models: []string{"llama-70b"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"llama-8b"}},
+	)
+	pool.CheckAll(context.Background(), "/health")
+	h := New(pool)
+	h.SetFallbacks(map[string][]string{"llama-70b": {"llama-8b"}})
+	if rec := post(h, `{"model":"llama-70b"}`); !strings.Contains(rec.Body.String(), `"llama-70b"`) || rec.Header().Get("X-Inferoute-Fallback") != "" {
+		t.Fatalf("healthy model fell back: %s", rec.Body)
+	}
+}

@@ -79,6 +79,7 @@ func (a *app) config(w http.ResponseWriter, r *http.Request) {
 	cfg := a.cfg.Load()
 	writeJSON(w, map[string]any{
 		"model_aliases":         a.h.Aliases(),
+		"model_fallbacks":       cfg.ModelFallbacks,
 		"load_balancing":        cfg.LoadBalancing,
 		"health_check_interval": cfg.HealthCheckInterval.String(),
 		"rate_limit": map[string]any{
@@ -176,11 +177,12 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	*stopHealth = watchHealth(ctx, pool, cfg)
 	a.h.SetPool(pool)
 	a.h.SetAliases(cfg.ModelAliases)
+	a.h.SetFallbacks(cfg.ModelFallbacks)
 	a.gate.SetKeys(gateKeys(cfg))
 
 	// Settings that need a restart keep describing what is actually running.
 	running := *a.cfg.Load()
-	running.Backends, running.ModelAliases, running.APIKeys = cfg.Backends, cfg.ModelAliases, cfg.APIKeys
+	running.Backends, running.ModelAliases, running.ModelFallbacks, running.APIKeys = cfg.Backends, cfg.ModelAliases, cfg.ModelFallbacks, cfg.APIKeys
 	running.LoadBalancing, running.HealthCheckPath = cfg.LoadBalancing, cfg.HealthCheckPath
 	running.HealthCheckInterval, running.HealthCheckTimeout = cfg.HealthCheckInterval, cfg.HealthCheckTimeout
 	a.cfg.Store(&running)

@@ -69,6 +69,7 @@ func main() {
 
 	h := proxy.New(pool)
 	h.SetAliases(cfg.ModelAliases)
+	h.SetFallbacks(cfg.ModelFallbacks)
 	h.MaxBodyBytes = cfg.MaxRequestBodyBytes
 	h.SetMaxConcurrent(cfg.MaxConcurrentRequests, cfg.QueueSize, time.Duration(cfg.QueueTimeout))
 	h.SetMaxConcurrentPerCaller(cfg.MaxConcurrentPerCaller)
