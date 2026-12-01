@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -693,8 +694,11 @@ func freshIDs(body []byte) []byte {
 		if isSSE {
 			out.WriteString("data: ")
 		}
+		// Keep the whitespace TrimSpace took, line ending included.
+		lead := len(data) - len(bytes.TrimLeftFunc(data, unicode.IsSpace))
+		out.Write(data[:lead])
 		out.Write(b)
-		out.Write(data[len(bytes.TrimRight(data, " \r\n")):]) // keep the line ending
+		out.Write(data[lead+len(trimmed):])
 	}
 	return out.Bytes()
 }
