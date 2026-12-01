@@ -261,6 +261,20 @@ took 705.7 ms and a hit 0.80 ms. Hits were confirmed with the
 - Token counts for responses without a `usage` object are estimates (four
   characters per token).
 
+## Testing
+
+```sh
+go test -race ./...                                   # unit tests; Redis on :6379 enables a few more
+go test -tags e2e -run E2E ./cmd/inferouted           # builds the binary, drives it with signals and /admin
+go test -run '^$' -fuzz FuzzMeterSplitAnywhere ./internal/usage
+```
+
+The e2e test checks that `SIGHUP` reloads, a broken config is refused
+without dropping the running one, a drained backend gets no traffic, and
+`SIGTERM` waits for an open stream to finish. Fuzz tests cover the usage
+meter, the cache's message parser and the id rewrite on cached replies;
+the last one found that whitespace around a JSON line was dropped.
+
 ## Upgrading
 
 Read [CHANGELOG.md](CHANGELOG.md). 0.2.0 changed several defaults (health

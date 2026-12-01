@@ -19,6 +19,11 @@
 - Admin API behind its own `admin_key`: `/admin/state`, drain and undrain a
   backend (kept across reloads), and `/admin/reload` that reports errors.
   `/v1/backends` also shows `drained` and `ejected`.
+- An end-to-end test that runs the real binary (`-tags e2e`), and fuzz
+  tests for the usage meter, cache message parsing and cached-reply id
+  rewriting. CI runs both.
+- Fixed: a cached reply replayed with fresh ids lost whitespace other than
+  spaces and line breaks around its JSON (found by fuzzing).
 - OpenTelemetry tracing over OTLP/HTTP (`tracing.otlp_endpoint`). Requests
   continue the caller's `traceparent`, each backend attempt is a child
   span, and access logs carry the `trace_id`. The binary is about 6 MB
