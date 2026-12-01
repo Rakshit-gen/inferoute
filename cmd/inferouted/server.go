@@ -36,6 +36,11 @@ type app struct {
 	proxied http.Handler
 	// draining is set on SIGTERM so /readyz sends traffic elsewhere.
 	draining atomic.Bool
+
+	// disc and specs (the backends the pool was last built from, after
+	// DNS discovery) are used only by the goroutine that applies reloads.
+	disc  *discoverer
+	specs []config.Backend
 }
 
 // routes builds the HTTP API. Everything under /v1 and /metrics sits behind
@@ -144,8 +149,8 @@ func (a *app) models(w http.ResponseWriter, r *http.Request) {
 
 // buildPool creates a pool for cfg and learns its real health before it
 // receives any traffic.
-func buildPool(ctx context.Context, cfg *config.Config, old *backend.Pool) (*backend.Pool, error) {
-	pool, err := backend.NewPool(cfg.Backends, cfg.LoadBalancing)
+func buildPool(ctx context.Context, cfg *config.Config, specs []config.Backend, old *backend.Pool) (*backend.Pool, error) {
+	pool, err := backend.NewPool(specs, cfg.LoadBalancing)
 	if err != nil {
 		return nil, err
 	}
@@ -169,13 +174,9 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	if err != nil {
 		return err
 	}
-	pool, err := buildPool(ctx, cfg, a.h.CurrentPool())
-	if err != nil {
+	if err := a.swapPool(ctx, cfg, a.disc.expand(ctx, cfg.Backends), stopHealth); err != nil {
 		return err
 	}
-	(*stopHealth)()
-	*stopHealth = watchHealth(ctx, pool, cfg)
-	a.h.SetPool(pool)
 	a.h.SetAliases(cfg.ModelAliases)
 	a.h.SetFallbacks(cfg.ModelFallbacks)
 	a.gate.SetKeys(gateKeys(cfg))
@@ -186,6 +187,20 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	running.LoadBalancing, running.HealthCheckPath = cfg.LoadBalancing, cfg.HealthCheckPath
 	running.HealthCheckInterval, running.HealthCheckTimeout = cfg.HealthCheckInterval, cfg.HealthCheckTimeout
 	a.cfg.Store(&running)
+	return nil
+}
+
+// swapPool builds a pool from specs, carrying over the state of backends
+// that are still there, and starts routing to it.
+func (a *app) swapPool(ctx context.Context, cfg *config.Config, specs []config.Backend, stopHealth *context.CancelFunc) error {
+	pool, err := buildPool(ctx, cfg, specs, a.h.CurrentPool())
+	if err != nil {
+		return err
+	}
+	(*stopHealth)()
+	*stopHealth = watchHealth(ctx, pool, cfg)
+	a.h.SetPool(pool)
+	a.specs = specs
 	return nil
 }
 

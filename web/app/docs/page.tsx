@@ -114,7 +114,11 @@ const configFields: [string, React.ReactNode][] = [
   ],
   [
     'backends (required)',
-    'The list of servers to route to. Each entry is { name, url, models, path_prefix?, api_key?, weight? }. "models" is the list of model names that server can handle; two backends listing the same model get load-balanced between. "path_prefix" is prepended to the forwarded path for servers that mount their API under a prefix (Groq serves its OpenAI-compatible API under "/openai", so path_prefix ":/openai" turns "/v1/chat/completions" into "/openai/v1/chat/completions"). "api_key" is sent as that backend\'s Authorization header, overriding whatever the caller sent, so you can put a paid provider behind inferoute without callers knowing the key. "weight" (default 1) biases the "weighted" load-balancing strategy toward bigger boxes.',
+    'The list of servers to route to. Each entry is { name, url, models, path_prefix?, api_key?, weight? }. "models" is the list of model names that server can handle; two backends listing the same model get load-balanced between. "path_prefix" is prepended to the forwarded path for servers that mount their API under a prefix (Groq serves its OpenAI-compatible API under "/openai", so path_prefix "/openai" turns "/v1/chat/completions" into "/openai/v1/chat/completions"). "api_key" is sent as that backend\'s Authorization header, overriding whatever the caller sent, so you can put a paid provider behind inferoute without callers knowing the key. "weight" (default 1) biases the "weighted" load-balancing strategy toward bigger boxes.',
+  ],
+  [
+    'backends[].discover, discovery_interval',
+    '"dns" makes one backend per address the URL\'s host name resolves to, named "name/address", so pods behind a Kubernetes headless Service join and leave the pool as they scale. Re-resolved every discovery_interval (default 10s); a failed lookup keeps the last answer. http:// URLs only, since a TLS certificate would not match an address.',
   ],
   [
     'load_balancing',

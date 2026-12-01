@@ -210,3 +210,15 @@ func TestModelFallbacksMustBeServed(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverNeedsAnHTTPHostName(t *testing.T) {
+	for url, ok := range map[string]bool{"http://vllm.svc:8000": true, "https://vllm.svc": false, "http://10.0.0.1:8000": false} {
+		_, err := load(t, `{"backends":[{"name":"a","url":"`+url+`","models":["m"],"discover":"dns"}]}`)
+		if (err == nil) != ok {
+			t.Errorf("%s: err = %v", url, err)
+		}
+	}
+	if _, err := load(t, `{"backends":[{"name":"a","url":"http://a:1","models":["m"],"discover":"consul"}]}`); err == nil {
+		t.Error("unknown discover accepted")
+	}
+}

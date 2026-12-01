@@ -13,6 +13,9 @@
   between callers. Off by default.
 - `model_fallbacks`: serve another model while every backend for the
   requested one is down. Marked with `X-Inferoute-Fallback`.
+- `"discover": "dns"` on a backend makes one backend per address its host
+  resolves to, re-resolved every `discovery_interval`, for Kubernetes
+  headless Services.
 - Metrics for time to first byte, gaps between stream chunks, output tokens
   per second and each backend's latency estimate.
 

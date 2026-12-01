@@ -36,6 +36,10 @@ type Backend struct {
 	// MaxConcurrent caps requests in flight to this backend; when it is full
 	// the request goes to another one. 0 means no cap.
 	MaxConcurrent int `json:"max_concurrent"`
+	// Discover "dns" makes the URL's host stand for every address it
+	// resolves to (a Kubernetes headless Service, say): one backend per
+	// address, re-resolved every discovery_interval. http only.
+	Discover string `json:"discover"`
 }
 
 // Duration is a time.Duration written in config as a string such as "10s".
@@ -217,6 +221,9 @@ type Config struct {
 	QueueSize int `json:"queue_size"`
 	// QueueTimeout is the longest a request waits for a slot.
 	QueueTimeout Duration `json:"queue_timeout"`
+	// DiscoveryInterval is how often DNS-discovered backends are
+	// re-resolved.
+	DiscoveryInterval Duration `json:"discovery_interval"`
 	// MaxConcurrentPerCaller caps requests in flight for one caller (API
 	// key, or client IP without keys); more get 429. 0 disables the cap.
 	MaxConcurrentPerCaller int `json:"max_concurrent_per_caller"`
@@ -322,6 +329,7 @@ func Load(path string) (*Config, error) {
 		MaxRequestBodyBytes:   16 << 20,
 		MaxConcurrentRequests: 1024,
 		QueueTimeout:          Duration(10 * time.Second),
+		DiscoveryInterval:     Duration(10 * time.Second),
 		ShutdownTimeout:       Duration(30 * time.Second),
 		UpstreamTimeout:       Duration(5 * time.Minute),
 		StreamIdleTimeout:     Duration(2 * time.Minute),
@@ -359,6 +367,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
+	}
+	if cfg.DiscoveryInterval <= 0 {
+		return nil, fmt.Errorf("config %s: discovery_interval must be positive", path)
 	}
 	if cfg.QueueSize < 0 || cfg.QueueTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: queue_size must not be negative and queue_timeout must be positive", path)
@@ -418,6 +429,18 @@ func Load(path string) (*Config, error) {
 		}
 		if b.MaxConcurrent < 0 {
 			return nil, fmt.Errorf("config %s: backend %s max_concurrent must not be negative", path, b.Name)
+		}
+		switch b.Discover {
+		case "":
+		case "dns":
+			// An address in place of the name would fail TLS checks, and
+			// a literal IP has nothing to discover.
+			u, _ := url.Parse(b.URL)
+			if _, err := netip.ParseAddr(u.Hostname()); u.Scheme != "http" || err == nil {
+				return nil, fmt.Errorf("config %s: backend %s: discover \"dns\" needs an http:// URL with a host name", path, b.Name)
+			}
+		default:
+			return nil, fmt.Errorf("config %s: backend %s: unknown discover %q (want \"dns\")", path, b.Name, b.Discover)
 		}
 	}
 

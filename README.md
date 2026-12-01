@@ -161,7 +161,8 @@ Check a file before deploying it with `inferouted -check -config config.json`.
 - **Kubernetes**: `helm install gw deploy/helm/inferoute -f values.yaml`.
   The chart keeps the config in a Secret, uses `/readyz` for readiness,
   waits 5s after `SIGTERM` so the pod leaves the Service before it stops,
-  and has a PodDisruptionBudget.
+  and has a PodDisruptionBudget. Give a backend `"discover": "dns"` and a
+  headless Service URL, and each pod becomes its own backend as it scales.
 - **Render**: create a Docker web service from this repo, set the health
   check to `/healthz`, and upload your config as a Secret File named
   `config.json`. The image reads `/etc/secrets/config.json` by default. On

@@ -62,7 +62,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := buildPool(ctx, cfg, nil)
+	disc := newDiscoverer()
+	specs := disc.expand(ctx, cfg.Backends)
+	pool, err := buildPool(ctx, cfg, specs, nil)
 	if err != nil {
 		log.Fatalf("inferouted: %v", err)
 	}
@@ -162,19 +164,30 @@ func main() {
 		return out
 	})
 
-	a := &app{h: h, gate: gate, proxied: handler}
+	a := &app{h: h, gate: gate, proxied: handler, disc: disc, specs: specs}
 	a.cfg.Store(cfg)
 
 	// A SIGHUP reloads backends, aliases, API keys and health settings from
 	// configPath without a restart. Rate limit and cache settings are not
 	// reloaded.
+	// The same goroutine re-resolves DNS-discovered backends, so pool swaps
+	// never race.
 	go func() {
-		for range hup {
-			if err := a.reload(ctx, *configPath, &stopHealthChecks); err != nil {
-				log.Printf("inferouted: reload: %v (keeping current config)", err)
-				continue
+		refresh := time.NewTicker(time.Duration(cfg.DiscoveryInterval))
+		defer refresh.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-refresh.C:
+				a.rediscover(ctx, &stopHealthChecks)
+			case <-hup:
+				if err := a.reload(ctx, *configPath, &stopHealthChecks); err != nil {
+					log.Printf("inferouted: reload: %v (keeping current config)", err)
+					continue
+				}
+				log.Printf("inferouted: reloaded config from %s", *configPath)
 			}
-			log.Printf("inferouted: reloaded config from %s", *configPath)
 		}
 	}()
 
