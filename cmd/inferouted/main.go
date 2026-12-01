@@ -70,6 +70,9 @@ func main() {
 	h.SetAliases(cfg.ModelAliases)
 	h.MaxBodyBytes = cfg.MaxRequestBodyBytes
 	h.SetMaxConcurrent(cfg.MaxConcurrentRequests)
+	h.SetMaxConcurrentPerCaller(cfg.MaxConcurrentPerCaller)
+	trusted := cfg.TrustedProxies
+	h.CallerKey = func(r *http.Request) string { return ratelimit.CallerKey(r, trusted) }
 	h.UpstreamTimeout = time.Duration(cfg.UpstreamTimeout)
 	h.StreamIdleTimeout = time.Duration(cfg.StreamIdleTimeout)
 
@@ -94,15 +97,17 @@ func main() {
 	if cfg.Usage.BudgetTokens > 0 {
 		window := time.Duration(cfg.Usage.BudgetWindow)
 		if cfg.Usage.RedisAddr != "" {
-			if h.Budget, err = usage.NewRedis(cfg.Usage.RedisAddr, window); err != nil {
+			b, err := usage.NewRedis(cfg.Usage.RedisAddr, window, time.Duration(cfg.RedisTimeout))
+			if err != nil {
 				log.Fatalf("inferouted: %v", err)
 			}
+			b.FailClosed = cfg.Usage.FailClosed
+			h.Budget = b
 		} else {
 			h.Budget = usage.NewLocal(window)
 		}
 		h.BudgetTokens = cfg.Usage.BudgetTokens
-		trusted := cfg.TrustedProxies
-		h.CallerKey = func(r *http.Request) string { return ratelimit.CallerKey(r, trusted) }
+		h.DefaultReserve = cfg.Usage.DefaultReserveTokens
 		log.Printf("inferouted: token budget of %d per caller every %s", cfg.Usage.BudgetTokens, window)
 	}
 
@@ -110,7 +115,7 @@ func main() {
 	if cfg.RateLimit.Enabled {
 		var limiter ratelimit.Allower
 		if cfg.RateLimit.RedisAddr != "" {
-			limiter, err = ratelimit.NewRedis(cfg.RateLimit.RedisAddr, cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
+			limiter, err = ratelimit.NewRedis(cfg.RateLimit.RedisAddr, cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst, time.Duration(cfg.RedisTimeout))
 			if err != nil {
 				log.Fatalf("inferouted: %v", err)
 			}

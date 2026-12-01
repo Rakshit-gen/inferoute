@@ -202,13 +202,17 @@ one). Plain-English rundown of each section:
 | `api_keys` | Allowlist of bearer tokens. When non-empty, every `/v1/*` route and `/metrics` require a listed `Authorization: Bearer <key>` and answer `401` otherwise. `/healthz`, `/readyz` and `/docs` stay public. Empty (the default) leaves the gateway open. Values may use `${VAR}`. Reloaded on `SIGHUP`. |
 | `trusted_proxies` | CIDR ranges of proxies whose `X-Forwarded-For` is believed when identifying a client. Empty by default, so the header is ignored. |
 | `max_request_body_bytes` | Largest accepted request body. Defaults to 16 MiB. |
-| `max_concurrent_requests` | Requests handled at once before the gateway answers `503` with `Retry-After`. Defaults to 1024; `0` disables the limit. |
+| `max_concurrent_requests` | Requests handled at once before the gateway answers `503` with `Retry-After`. Defaults to 1024; `0` disables the limit. A request only takes a slot once its body has arrived, so slow uploads cannot hold slots. |
+| `max_concurrent_per_caller` | Requests one caller (API key, or client IP without keys) may have in flight; more get `429`. `0`, the default, means no cap. |
 | `upstream_timeout` | How long to wait for a backend's response headers, which for a non-streaming request is the whole generation. Defaults to `5m`. |
 | `stream_idle_timeout` | Longest allowed gap between response chunks. Defaults to `2m`. |
 | `shutdown_timeout` | How long running requests get to finish after `SIGTERM`. Defaults to `30s`. |
 | `cache.ttl`, `cache.lookup_timeout` | How long an entry may be served (default `24h`, `0s` keeps it indefinitely) and the limit on the lookup made before each request (default `2s`). |
 | `usage.budget_tokens`, `.budget_window` | Tokens (prompt + completion, as the backend reports them) each caller may use per window, e.g. `1000000` per `24h` (the default window). `0`, the default, means no budget. A caller is an API key, or a client IP when `api_keys` is empty. Windows line up with the Unix epoch, so every instance agrees on when they reset. |
-| `usage.redis_addr` | Leave empty to count budgets per instance. Set to a Redis `host:port` or `redis://` URL to share them across instances. If Redis goes down, each instance counts on its own until it is back. |
+| `usage.redis_addr` | Leave empty to count budgets per instance. Set to a Redis `host:port` or `redis://` URL to share them across instances. If Redis goes down, each instance counts on its own until it is back and then writes what it counted into Redis. `inferoute_redis_fallback{component}` is 1 during an outage. |
+| `usage.fail_closed` | With `usage.redis_addr` set, answer `503 token_budget_unavailable` while Redis is down instead of counting per instance. Off by default. |
+| `usage.default_reserve_tokens` | Completion tokens reserved for a request that sets no `max_tokens`. Defaults to 1024. |
+| `redis_timeout` | Limit on each Redis call made for rate limits and budgets. Defaults to `250ms`. |
 | `usage.stream_usage` | Add `stream_options.include_usage` to streaming requests so they report usage and get metered. Always on while a budget is set. Off by default, because the client then gets one extra final chunk with an empty `choices` list (what OpenAI sends when you ask for usage). |
 
 Every field has a sane default except `backends`, which is required.
@@ -278,13 +282,17 @@ Every field has a sane default except `backends`, which is required.
 - **Token accounting** (`usage` in config): inferoute reads the `usage`
   object backends return, from the JSON body or the final SSE chunk, without
   buffering the stream. `/metrics` counts prompt and completion tokens per
-  model, backend and caller, and counts successful responses that reported no
-  usage. With `usage.budget_tokens` set, a caller who has used their budget
-  for the window gets `429 token_budget_exceeded` with `Retry-After` set to
-  the reset, and `GET /v1/usage` tells a caller where they stand. The check
-  runs before a request starts, so requests already in flight can take a
-  caller past the budget. Backends that report no usage, or compress their
-  responses (budgets ask for uncompressed ones), go uncounted.
+  model, backend and caller. With `usage.budget_tokens` set, a caller who has
+  used their budget for the window gets `429 token_budget_exceeded` with
+  `Retry-After` set to the reset, and `GET /v1/usage` tells a caller where
+  they stand. Each request reserves its prompt (estimated at four characters
+  a token) plus `max_tokens` (or `usage.default_reserve_tokens`) up front, in
+  one atomic step, so a burst of concurrent requests can overshoot a budget by
+  at most one request. When the request ends the reservation is replaced by
+  the real usage. A response that reports no usage, or a stream cut off
+  before its usage chunk (including by the client hanging up), is charged an
+  estimate: the prompt plus the text that was sent. These show up in
+  `inferoute_unmetered_responses_total{reason}`.
 - **Introspection**: `/v1/models` (OpenAI-compatible model list),
   `/v1/backends` (every backend's name, URL, models, health),
   `/v1/config` (aliases and which features are on), and `/v1/usage` (the

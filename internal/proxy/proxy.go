@@ -55,7 +55,14 @@ type Handler struct {
 	// current window. Callers are identified by CallerKey.
 	Budget       usage.Budget
 	BudgetTokens int64
-	CallerKey    func(*http.Request) string
+	// DefaultReserve is the completion tokens reserved for a request that
+	// sets no max_tokens.
+	DefaultReserve int64
+	// CallerKey identifies who a request counts against, for budgets and
+	// per-caller concurrency.
+	CallerKey func(*http.Request) string
+
+	perCaller callerLimit
 
 	retries retryBudget // caps retries to a share of traffic
 
@@ -126,30 +133,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusMethodNotAllowed, apierr.InvalidRequest, "method_not_allowed", "this endpoint accepts POST")
 		return
 	}
-	if h.slots != nil {
-		select {
-		case h.slots <- struct{}{}:
-			defer func() { <-h.slots }()
-		default:
-			metrics.Rejected.WithLabelValues("overloaded").Inc()
-			w.Header().Set("Retry-After", "1")
-			apierr.Write(w, http.StatusServiceUnavailable, apierr.Server, "overloaded", "the gateway is at capacity")
-			return
-		}
-	}
-	var caller string
-	if h.Budget != nil {
-		if h.CallerKey != nil {
-			caller = h.CallerKey(r)
-		}
-		if h.Budget.Used(caller) >= h.BudgetTokens {
-			metrics.Rejected.WithLabelValues("token_budget").Inc()
-			secs := int(time.Until(h.Budget.Resets()).Seconds()) + 1
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
-			apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "token_budget_exceeded", "token budget for this window is used up")
-			return
-		}
-	}
+	// The body is read before taking a concurrency slot, so clients that
+	// upload slowly (or not at all) cannot hold slots other callers need.
 	// A deadline on the body alone: http.Server.ReadTimeout would also cancel
 	// the request while a slow generation is running.
 	rc := http.NewResponseController(w)
@@ -167,11 +152,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body.Close()
 
+	var caller string
+	if h.CallerKey != nil {
+		caller = h.CallerKey(r)
+	}
+	if h.slots != nil {
+		select {
+		case h.slots <- struct{}{}:
+			defer func() { <-h.slots }()
+		default:
+			metrics.Rejected.WithLabelValues("overloaded").Inc()
+			w.Header().Set("Retry-After", "1")
+			apierr.Write(w, http.StatusServiceUnavailable, apierr.Server, "overloaded", "the gateway is at capacity")
+			return
+		}
+	}
+	if !h.perCaller.acquire(caller) {
+		metrics.Rejected.WithLabelValues("caller_concurrency").Inc()
+		w.Header().Set("Retry-After", "1")
+		apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_concurrent_requests", "too many requests in flight for this caller")
+		return
+	}
+	defer h.perCaller.release(caller)
+
 	var parsed struct {
-		Model         string          `json:"model"`
-		Messages      json.RawMessage `json:"messages"`
-		Stream        bool            `json:"stream"`
-		StreamOptions struct {
+		Model               string          `json:"model"`
+		Messages            json.RawMessage `json:"messages"`
+		Prompt              json.RawMessage `json:"prompt"`
+		Input               json.RawMessage `json:"input"`
+		MaxTokens           *int64          `json:"max_tokens"`
+		MaxCompletionTokens *int64          `json:"max_completion_tokens"`
+		Stream              bool            `json:"stream"`
+		StreamOptions       struct {
 			IncludeUsage bool `json:"include_usage"`
 		} `json:"stream_options"`
 	}
@@ -240,6 +252,39 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Budgets charge an estimate up front, atomically, so concurrent requests
+	// cannot all pass a check that only one of them fits under; the charge
+	// is replaced by the real usage when the request ends.
+	promptEstimate := usage.EstimateTokens(int64(len(parsed.Messages) + len(parsed.Prompt) + len(parsed.Input)))
+	var charge int64   // what the request is settled at; 0 unless a backend did work
+	var reserved int64 // the up-front charge, kept when the real cost is unknowable
+	if h.Budget != nil {
+		completion := h.DefaultReserve
+		if parsed.MaxCompletionTokens != nil {
+			completion = *parsed.MaxCompletionTokens
+		} else if parsed.MaxTokens != nil {
+			completion = *parsed.MaxTokens
+		}
+		resv, ok, err := h.Budget.Reserve(caller, promptEstimate+max(0, completion), h.BudgetTokens)
+		if err != nil {
+			metrics.Rejected.WithLabelValues("token_budget_unavailable").Inc()
+			w.Header().Set("Retry-After", "1")
+			apierr.Write(w, http.StatusServiceUnavailable, apierr.Server, "token_budget_unavailable", "token budgets cannot be checked right now")
+			return
+		}
+		if !ok {
+			metrics.Rejected.WithLabelValues("token_budget").Inc()
+			secs := int(time.Until(h.Budget.Resets()).Seconds()) + 1
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "token_budget_exceeded", "token budget for this window is used up")
+			return
+		}
+		// Deferred calls also run when an aborted stream panics, so every
+		// reservation is settled exactly once.
+		defer func() { h.Budget.Settle(resv, charge) }()
+		reserved = resv.Amount()
+	}
+
 	const maxAttempts = 3
 	h.retries.deposit()
 	var tried []*backend.Backend
@@ -265,6 +310,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		release()
 		if res.wrote {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, strconv.Itoa(res.status)).Inc()
+			charge = h.recordUsage(r, model, b.Name, res, promptEstimate)
 			if res.broken {
 				pool.ReportFailure(b)
 				log.Printf("inferoute: backend %s failed mid-response", b.Name)
@@ -278,7 +324,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				pool.ReportSuccess(b)
 			}
-			h.recordUsage(r, model, b.Name, caller, res)
 			if cacheable && res.status == http.StatusOK && len(res.captured) > 0 {
 				select {
 				case h.stores <- struct{}{}:
@@ -291,6 +336,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			return
+		}
+		if res.sent {
+			// The backend may have generated the whole answer; without a
+			// response there is nothing better to charge than the estimate.
+			charge = reserved
+			metrics.Unmetered.WithLabelValues(model, "timeout").Inc()
 		}
 		if r.Context().Err() != nil {
 			// The caller went away; that says nothing about the backend.
@@ -388,14 +439,25 @@ func setField(body []byte, set func(map[string]json.RawMessage)) []byte {
 	return body
 }
 
-// recordUsage counts the tokens a successful response reported.
-func (h *Handler) recordUsage(r *http.Request, model, backendName, caller string, res outcome) {
+// recordUsage counts the tokens a response used and returns what to
+// charge for it. A successful response that reported no usage, or was cut
+// off before its usage arrived, is charged an estimate: the prompt plus the
+// text that reached the client. Error responses are free.
+func (h *Handler) recordUsage(r *http.Request, model, backendName string, res outcome, promptEstimate int64) int64 {
 	if res.status >= 300 {
-		return
+		return 0
 	}
 	if !res.metered {
-		metrics.Unmetered.WithLabelValues(model).Inc()
-		return
+		reason := "no_usage"
+		if res.truncated {
+			reason = "truncated"
+		}
+		metrics.Unmetered.WithLabelValues(model, reason).Inc()
+		var completion int64
+		if res.meter != nil {
+			completion = res.meter.CompletionEstimate()
+		}
+		return promptEstimate + completion
 	}
 	label := "anonymous"
 	if id := apiauth.Identity(r.Context()); id != "" {
@@ -403,9 +465,7 @@ func (h *Handler) recordUsage(r *http.Request, model, backendName, caller string
 	}
 	metrics.Tokens.WithLabelValues(model, backendName, label, "prompt").Add(float64(res.tokens.Prompt))
 	metrics.Tokens.WithLabelValues(model, backendName, label, "completion").Add(float64(res.tokens.Completion))
-	if h.Budget != nil {
-		h.Budget.Add(caller, res.tokens.Prompt+res.tokens.Completion)
-	}
+	return res.tokens.Prompt + res.tokens.Completion
 }
 
 // hopHeaders apply to a single connection and are never forwarded.
@@ -516,6 +576,8 @@ type outcome struct {
 	broken      bool         // the backend failed after the response started
 	tokens      usage.Tokens // what the response reported using, if metered
 	metered     bool
+	meter       *usage.Meter     // nil when the response could not be metered
+	truncated   bool             // the response stopped before its end
 	failure     *upstreamFailure // set when the backend answered with an error
 }
 
@@ -550,7 +612,7 @@ func retryable(status int) bool {
 // is set in the result, nothing has reached the client and the caller can
 // retry another backend. When tee is true, the response body (including an
 // SSE stream, verbatim) is also captured for the cache.
-func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Backend, body []byte, tee bool) outcome {
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Backend, body []byte, tee bool) (res outcome) {
 	outURL := b.URL.JoinPath(b.PathPrefix, r.URL.EscapedPath())
 	outURL.RawQuery = r.URL.RawQuery
 
@@ -607,7 +669,12 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 	// and dashboard surface it, and it pairs with X-Inferoute-Cache.
 	w.Header().Set("X-Inferoute-Backend", b.Name)
 	w.WriteHeader(resp.StatusCode)
-	res := outcome{wrote: true, status: resp.StatusCode}
+	res = outcome{wrote: true, status: resp.StatusCode, meter: meter}
+	defer func() {
+		if meter != nil {
+			res.tokens, res.metered = meter.Tokens()
+		}
+	}()
 
 	flusher, canFlush := w.(http.Flusher)
 	rbuf := make([]byte, 4096)
@@ -615,11 +682,12 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 		watchdog.Reset(h.StreamIdleTimeout)
 		n, readErr := resp.Body.Read(rbuf)
 		if n > 0 {
-			if _, err := w.Write(rbuf[:n]); err != nil {
-				return res // client disconnected; nothing more to do
-			}
 			if meter != nil {
 				meter.Write(rbuf[:n])
+			}
+			if _, err := w.Write(rbuf[:n]); err != nil {
+				res.truncated = true // the client disconnected
+				return res
 			}
 			if tee {
 				if buf.Len()+n > maxCachedResponse {
@@ -635,13 +703,49 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, b *backend.Bac
 		}
 		if readErr != nil {
 			res.broken = readErr != io.EOF && r.Context().Err() == nil
+			res.truncated = readErr != io.EOF
 			if tee && readErr == io.EOF {
 				res.captured, res.contentType = buf.Bytes(), ct
 			}
-			if meter != nil && readErr == io.EOF {
-				res.tokens, res.metered = meter.Tokens()
-			}
 			return res
 		}
+	}
+}
+
+// callerLimit caps requests in flight per caller. Zero max means no cap.
+type callerLimit struct {
+	max      int
+	mu       sync.Mutex
+	inflight map[string]int
+}
+
+// SetMaxConcurrentPerCaller caps requests in flight for one caller (an API
+// key, or a client IP without keys); n <= 0 removes the cap. Call it before
+// serving.
+func (h *Handler) SetMaxConcurrentPerCaller(n int) {
+	h.perCaller = callerLimit{max: n, inflight: map[string]int{}}
+}
+
+func (l *callerLimit) acquire(caller string) bool {
+	if l.max <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inflight[caller] >= l.max {
+		return false
+	}
+	l.inflight[caller]++
+	return true
+}
+
+func (l *callerLimit) release(caller string) {
+	if l.max <= 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inflight[caller]--; l.inflight[caller] <= 0 {
+		delete(l.inflight, caller)
 	}
 }

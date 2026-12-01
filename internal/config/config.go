@@ -89,6 +89,12 @@ type Usage struct {
 	// RedisAddr shares budgets across gateway instances. Empty counts per
 	// instance.
 	RedisAddr string `json:"redis_addr"`
+	// FailClosed refuses requests with 503 while RedisAddr is unreachable,
+	// instead of counting per instance until it is back.
+	FailClosed bool `json:"fail_closed"`
+	// DefaultReserveTokens is the completion tokens reserved for a request
+	// that sets no max_tokens. Defaults to 1024.
+	DefaultReserveTokens int64 `json:"default_reserve_tokens"`
 }
 
 type Config struct {
@@ -126,6 +132,12 @@ type Config struct {
 	// MaxConcurrentRequests sheds requests beyond this many with 503. 0
 	// disables the limit.
 	MaxConcurrentRequests int `json:"max_concurrent_requests"`
+	// MaxConcurrentPerCaller caps requests in flight for one caller (API
+	// key, or client IP without keys); more get 429. 0 disables the cap.
+	MaxConcurrentPerCaller int `json:"max_concurrent_per_caller"`
+	// RedisTimeout bounds each Redis call made for rate limits and budgets.
+	// Defaults to 250ms.
+	RedisTimeout Duration `json:"redis_timeout"`
 	// UpstreamTimeout limits the wait for a backend's response headers, which
 	// for a non-streaming request means the whole generation.
 	UpstreamTimeout Duration `json:"upstream_timeout"`
@@ -199,7 +211,8 @@ func Load(path string) (*Config, error) {
 		HealthCheckInterval:   Duration(10 * time.Second),
 		HealthCheckTimeout:    Duration(2 * time.Second),
 		Cache:                 Cache{TTL: Duration(24 * time.Hour)},
-		Usage:                 Usage{BudgetWindow: Duration(24 * time.Hour)},
+		Usage:                 Usage{BudgetWindow: Duration(24 * time.Hour), DefaultReserveTokens: 1024},
+		RedisTimeout:          Duration(250 * time.Millisecond),
 		MaxRequestBodyBytes:   16 << 20,
 		MaxConcurrentRequests: 1024,
 		ShutdownTimeout:       Duration(30 * time.Second),
@@ -240,8 +253,11 @@ func Load(path string) (*Config, error) {
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
 	}
-	if cfg.MaxConcurrentRequests < 0 {
-		return nil, fmt.Errorf("config %s: max_concurrent_requests must not be negative", path)
+	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
+		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)
+	}
+	if cfg.RedisTimeout <= 0 {
+		return nil, fmt.Errorf("config %s: redis_timeout must be positive", path)
 	}
 	if cfg.MaxRequestBodyBytes <= 0 {
 		return nil, fmt.Errorf("config %s: max_request_body_bytes must be positive", path)
@@ -312,6 +328,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Usage.BudgetTokens < 0 {
 		return nil, fmt.Errorf("config %s: usage.budget_tokens must not be negative", path)
+	}
+	if cfg.Usage.DefaultReserveTokens < 0 {
+		return nil, fmt.Errorf("config %s: usage.default_reserve_tokens must not be negative", path)
 	}
 	if cfg.Usage.BudgetWindow <= 0 {
 		return nil, fmt.Errorf("config %s: usage.budget_window must be positive", path)

@@ -834,3 +834,50 @@ func TestStreamUsageIsRequestedWithoutDroppingOptions(t *testing.T) {
 		t.Fatalf("completion tokens metric = %v, want 2", got)
 	}
 }
+
+// A stream cut off before its usage chunk (by the backend or the client)
+// is still charged: the prompt plus the text that was sent.
+func TestTruncatedStreamIsChargedAnEstimate(t *testing.T) {
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 10 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"abcdefgh"}}]}`+"\n\n")
+		}
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // drop the connection before any usage
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	b := usage.NewLocal(time.Hour)
+	h.Budget, h.BudgetTokens = b, 1<<40
+	h.CallerKey = func(*http.Request) string { return "c" }
+	func() {
+		defer func() { recover() }() // the gateway aborts the client too
+		post(h, `{"model":"m","stream":true}`)
+	}()
+	if got := b.Used("c"); got < 20 {
+		t.Fatalf("charged %d tokens for 80 streamed characters, want at least 20", got)
+	}
+}
+
+func TestPerCallerConcurrencyCap(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Caller") == "greedy" {
+			close(entered)
+			<-release
+		}
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrentPerCaller(1)
+	h.CallerKey = func(r *http.Request) string { return r.Header.Get("X-Caller") }
+	done := make(chan struct{})
+	go func() { post(h, modelBody, "X-Caller", "greedy"); close(done) }()
+	<-entered
+	second := post(h, modelBody, "X-Caller", "greedy")
+	other := post(h, modelBody, "X-Caller", "polite")
+	close(release)
+	<-done
+	if second.Code != http.StatusTooManyRequests || other.Code != http.StatusOK {
+		t.Fatalf("greedy second request %d, other caller %d", second.Code, other.Code)
+	}
+}

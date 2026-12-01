@@ -2,14 +2,15 @@ package ratelimit
 
 import (
 	"context"
-	"errors"
 	"log"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Rakshit-gen/inferoute/internal/metrics"
+	"github.com/Rakshit-gen/inferoute/internal/usage"
 )
 
 // tokenBucket refills KEYS[1] at ARGV[1] tokens per second up to ARGV[2] and
@@ -46,28 +47,19 @@ type RedisLimiter struct {
 	downUntil atomic.Int64 // unix nanos before which Redis is not retried
 }
 
-const (
-	redisCallTimeout = 100 * time.Millisecond
-	redisRetryAfter  = time.Second
-)
+const redisRetryAfter = time.Second
 
 // RetryAfter implements Allower.
 func (r *RedisLimiter) RetryAfter() time.Duration { return tokenInterval(r.rps) }
 
 // NewRedis connects to addr, either host:port or a redis:// or rediss:// URL.
-func NewRedis(addr string, requestsPerSecond float64, burst int) (*RedisLimiter, error) {
-	opts := &redis.Options{Addr: addr}
-	if strings.Contains(addr, "://") {
-		var err error
-		if opts, err = redis.ParseURL(addr); err != nil {
-			// The parser's error can quote the URL, which holds the password.
-			return nil, errors.New("rate_limit.redis_addr is not a valid redis URL")
-		}
+// timeout bounds each call; 0 means usage.DefaultRedisTimeout.
+func NewRedis(addr string, requestsPerSecond float64, burst int, timeout time.Duration) (*RedisLimiter, error) {
+	opts, err := usage.RedisOptions(addr, "rate_limit.redis_addr", timeout)
+	if err != nil {
+		return nil, err
 	}
-	opts.DialTimeout = redisCallTimeout
-	opts.ReadTimeout = redisCallTimeout
-	opts.WriteTimeout = redisCallTimeout
-	opts.MaxRetries = -1 // the fallback is the retry
+	metrics.RedisFallback.WithLabelValues("rate_limit").Set(0)
 	return &RedisLimiter{
 		rdb:   redis.NewClient(opts),
 		rps:   requestsPerSecond,
@@ -84,7 +76,7 @@ func (r *RedisLimiter) Allow(key string) bool {
 	if now.UnixNano() < wasDown {
 		return r.local.Allow(key)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), redisCallTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), r.rdb.Options().ReadTimeout)
 	defer cancel()
 
 	rate := strconv.FormatFloat(r.rps, 'f', -1, 64)
@@ -93,10 +85,12 @@ func (r *RedisLimiter) Allow(key string) bool {
 		if wasDown == 0 {
 			log.Printf("inferoute: redis rate limiter unavailable, limiting per instance: %v", err)
 		}
+		metrics.RedisFallback.WithLabelValues("rate_limit").Set(1)
 		r.downUntil.Store(now.Add(redisRetryAfter).UnixNano())
 		return r.local.Allow(key)
 	}
 	if wasDown != 0 && r.downUntil.CompareAndSwap(wasDown, 0) {
+		metrics.RedisFallback.WithLabelValues("rate_limit").Set(0)
 		log.Printf("inferoute: redis rate limiter recovered")
 	}
 	return allowed == 1
