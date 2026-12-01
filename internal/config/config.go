@@ -56,6 +56,53 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 func (d Duration) String() string { return time.Duration(d).String() }
 
+// APIKey is one accepted bearer token and the limits that apply to it. In
+// JSON it is either the key as a string or an object. Zero limits fall back
+// to the gateway-wide settings.
+type APIKey struct {
+	Key string `json:"key"`
+	// Name labels the key in metrics and logs instead of its fingerprint.
+	Name string `json:"name"`
+	// Models, when set, are the only models this key may use, matched after
+	// model_aliases are applied.
+	Models []string `json:"models"`
+	// RateLimit overrides rate_limit's requests_per_second and burst.
+	RateLimit *KeyRate `json:"rate_limit"`
+	// BudgetTokens overrides usage.budget_tokens.
+	BudgetTokens int64 `json:"budget_tokens"`
+	// MaxConcurrent overrides max_concurrent_per_caller.
+	MaxConcurrent int `json:"max_concurrent"`
+	// Priority orders this key's requests in the admission queue; higher
+	// goes first. Default 0.
+	Priority int `json:"priority"`
+}
+
+type KeyRate struct {
+	RequestsPerSecond float64 `json:"requests_per_second"`
+	Burst             int     `json:"burst"`
+}
+
+func (k *APIKey) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*k = APIKey{Key: s}
+		return nil
+	}
+	type plain APIKey // without this method, so decoding does not recurse
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*plain)(k))
+}
+
+// Keys returns the bare key strings.
+func (c *Config) Keys() []string {
+	out := make([]string, len(c.APIKeys))
+	for i, k := range c.APIKeys {
+		out[i] = k.Key
+	}
+	return out
+}
+
 type RateLimit struct {
 	Enabled           bool    `json:"enabled"`
 	RequestsPerSecond float64 `json:"requests_per_second"`
@@ -140,10 +187,10 @@ type Config struct {
 	// entry allows any origin. Empty, the default, allows none.
 	CORSOrigins []string `json:"cors_origins"`
 	// APIKeys, when non-empty, is the allowlist of bearer tokens accepted on
-	// POST /v1/chat/completions — any other request gets 401. Empty (the
-	// default) leaves the proxy open, matching inferoute's default posture.
-	// Reloaded on SIGHUP alongside backends.
-	APIKeys []string `json:"api_keys"`
+	// /v1/ and /metrics; any other request gets 401. Each entry is a key
+	// string, or an object that also sets that key's limits. Empty (the
+	// default) leaves the proxy open. Reloaded on SIGHUP alongside backends.
+	APIKeys []APIKey `json:"api_keys"`
 	// ProxyPaths are the request paths forwarded to backends. Anything
 	// else under /v1/ gets 404. Defaults to chat completions, completions
 	// and embeddings.
@@ -231,7 +278,7 @@ func (c *Config) expandSecrets() (err error) {
 		}
 	}
 	for i := range c.APIKeys {
-		if c.APIKeys[i], err = expandSecret(c.APIKeys[i]); err != nil {
+		if c.APIKeys[i].Key, err = expandSecret(c.APIKeys[i].Key); err != nil {
 			return fmt.Errorf("api_keys[%d]: %w", i, err)
 		}
 	}
@@ -361,9 +408,23 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
+	names := map[string]bool{}
 	for i, k := range cfg.APIKeys {
-		if strings.TrimSpace(k) == "" {
-			return nil, fmt.Errorf("config %s: api_keys[%d] is empty", path, i)
+		where := fmt.Sprintf("api_keys[%d]", i)
+		if k.Name != "" {
+			where = fmt.Sprintf("api_keys[%d] (%s)", i, k.Name)
+			if names[k.Name] {
+				return nil, fmt.Errorf("config %s: %s: name is used by another key", path, where)
+			}
+			names[k.Name] = true
+		}
+		switch {
+		case strings.TrimSpace(k.Key) == "":
+			return nil, fmt.Errorf("config %s: %s: key is empty", path, where)
+		case k.BudgetTokens < 0, k.MaxConcurrent < 0:
+			return nil, fmt.Errorf("config %s: %s: limits must not be negative", path, where)
+		case k.RateLimit != nil && (k.RateLimit.RequestsPerSecond <= 0 || k.RateLimit.Burst < 1):
+			return nil, fmt.Errorf("config %s: %s: rate_limit needs requests_per_second > 0 and burst >= 1", path, where)
 		}
 	}
 
@@ -376,6 +437,13 @@ func Load(path string) (*Config, error) {
 	for alias, target := range cfg.ModelAliases {
 		if !served[target] {
 			return nil, fmt.Errorf("config %s: model_aliases[%q] points at %q, which no backend serves", path, alias, target)
+		}
+	}
+	for i, k := range cfg.APIKeys {
+		for _, m := range k.Models {
+			if !served[m] {
+				return nil, fmt.Errorf("config %s: api_keys[%d] allows model %q, which no backend serves (list the served name, not an alias)", path, i, m)
+			}
 		}
 	}
 

@@ -180,7 +180,11 @@ const configFields: [string, React.ReactNode][] = [
   ],
   [
     'api_keys',
-    'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP. An address that sends 20 bad keys in a minute gets 429 for the rest of that minute.',
+    'An allowlist of bearer tokens. When the list is non-empty, every /v1 route and /metrics require a listed "Authorization: Bearer <key>" and answer HTTP 401 otherwise. /healthz, /readyz and /docs stay public. Empty (the default) leaves the gateway open. Reloaded on SIGHUP. An address that sends 20 bad keys in a minute gets 429 for the rest of that minute. An entry can also be an object (next row).',
+  ],
+  [
+    'api_keys[].key, .name, .models, .rate_limit, .budget_tokens, .max_concurrent',
+    'A key with its own policy. "name" labels its token metrics. "models" limits it to those models, checked after model_aliases; anything else gets 403 model_not_allowed and is left out of /v1/models. "rate_limit", "budget_tokens" and "max_concurrent" replace the gateway-wide settings for this key, even when those are off.',
   ],
   [
     'proxy_paths',

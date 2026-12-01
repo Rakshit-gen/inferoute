@@ -4,6 +4,10 @@
 
 - `least_latency` load balancing: peak-EWMA of time to first byte, weighted
   by queued requests, picked by power of two choices.
+- `api_keys` entries can be objects with their own name, model allowlist,
+  rate limit, token budget and concurrency cap. Plain strings still work.
+  A key's limits apply even when the gateway-wide setting is off, and
+  reload on `SIGHUP`. Other models get `403 model_not_allowed`.
 - Metrics for time to first byte, gaps between stream chunks, output tokens
   per second and each backend's latency estimate.
 

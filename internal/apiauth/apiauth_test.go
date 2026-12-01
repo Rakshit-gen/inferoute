@@ -129,3 +129,20 @@ func TestRepeatedBadKeysAreRefused(t *testing.T) {
 		t.Fatalf("another address: status %d", got)
 	}
 }
+
+func TestPolicyTravelsWithTheMatchedKey(t *testing.T) {
+	g := New(nil)
+	g.SetKeys([]Key{{Token: "a"}, {Token: "b", Policy: Policy{Name: "team-b", Models: []string{"m"}}}})
+	var got *Policy
+	h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = PolicyOf(r.Context()) }))
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.Header.Set("Authorization", "Bearer b")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if got == nil || got.Name != "team-b" || got.AllowsModel("other") || !got.AllowsModel("m") {
+		t.Fatalf("policy = %+v", got)
+	}
+	var none *Policy
+	if !none.AllowsModel("anything") {
+		t.Fatal("no policy must allow every model")
+	}
+}

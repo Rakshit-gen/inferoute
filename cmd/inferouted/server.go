@@ -102,32 +102,36 @@ func (a *app) config(w http.ResponseWriter, r *http.Request) {
 
 // usage reports the caller's own token budget for the current window.
 func (a *app) usage(w http.ResponseWriter, r *http.Request) {
-	if a.h.Budget == nil {
+	budget := a.h.BudgetFor(apiauth.PolicyOf(r.Context()))
+	if a.h.Budget == nil || budget == 0 {
 		apierr.Write(w, http.StatusNotFound, apierr.InvalidRequest, "no_token_budget", "no token budget is configured")
 		return
 	}
 	used := a.h.Budget.Used(a.h.CallerKey(r))
 	writeJSON(w, map[string]any{
-		"budget_tokens": a.h.BudgetTokens,
+		"budget_tokens": budget,
 		"used_tokens":   used,
-		"remaining":     max(a.h.BudgetTokens-used, 0),
+		"remaining":     max(budget-used, 0),
 		"resets_at":     a.h.Budget.Resets().UTC().Format(time.RFC3339),
 	})
 }
 
 // models is the OpenAI-compatible model list: every model a backend serves
-// and every alias a client can ask for.
+// and every alias a client can ask for, less what the caller's key may not use.
 func (a *app) models(w http.ResponseWriter, r *http.Request) {
+	policy := apiauth.PolicyOf(r.Context())
 	ids := map[string]bool{}
 	for _, m := range a.h.CurrentPool().Models() {
-		ids[m] = true
+		ids[m] = policy.AllowsModel(m)
 	}
-	for alias := range a.h.Aliases() {
-		ids[alias] = true
+	for alias, target := range a.h.Aliases() {
+		ids[alias] = policy.AllowsModel(target)
 	}
 	sorted := make([]string, 0, len(ids))
-	for id := range ids {
-		sorted = append(sorted, id)
+	for id, ok := range ids {
+		if ok {
+			sorted = append(sorted, id)
+		}
 	}
 	sort.Strings(sorted)
 	data := make([]map[string]any, 0, len(sorted))
@@ -172,7 +176,7 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	*stopHealth = watchHealth(ctx, pool, cfg)
 	a.h.SetPool(pool)
 	a.h.SetAliases(cfg.ModelAliases)
-	a.gate.Set(cfg.APIKeys)
+	a.gate.SetKeys(gateKeys(cfg))
 
 	// Settings that need a restart keep describing what is actually running.
 	running := *a.cfg.Load()

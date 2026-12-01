@@ -164,6 +164,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.CallerKey != nil {
 		caller = h.CallerKey(r)
 	}
+	policy := apiauth.PolicyOf(r.Context())
+	budget := h.BudgetFor(policy)
+	if h.Budget == nil {
+		budget = 0
+	}
 	if h.slots != nil {
 		select {
 		case h.slots <- struct{}{}:
@@ -175,13 +180,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !h.perCaller.acquire(caller) {
+	maxInflight := h.perCaller.max
+	if policy != nil && policy.MaxConcurrent > 0 {
+		maxInflight = policy.MaxConcurrent
+	}
+	if !h.perCaller.acquire(caller, maxInflight) {
 		metrics.Rejected.WithLabelValues("caller_concurrency").Inc()
 		w.Header().Set("Retry-After", "1")
 		apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_concurrent_requests", "too many requests in flight for this caller")
 		return
 	}
-	defer h.perCaller.release(caller)
+	defer h.perCaller.release(caller, maxInflight)
 
 	var parsed struct {
 		Model               string          `json:"model"`
@@ -206,7 +215,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// the client asked for.
 		body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
 	}
-	if (h.StreamUsage || h.Budget != nil) && parsed.Stream && !parsed.StreamOptions.IncludeUsage {
+	if (h.StreamUsage || budget > 0) && parsed.Stream && !parsed.StreamOptions.IncludeUsage {
 		// A budget needs every stream metered, so it turns this on too.
 		body = setField(body, func(f map[string]json.RawMessage) {
 			var opts map[string]json.RawMessage
@@ -217,6 +226,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			opts["include_usage"] = json.RawMessage("true")
 			f["stream_options"], _ = json.Marshal(opts)
 		})
+	}
+	if !policy.AllowsModel(model) {
+		metrics.Rejected.WithLabelValues("model_not_allowed").Inc()
+		apierr.Write(w, http.StatusForbidden, apierr.Permission, "model_not_allowed", "this API key may not use model "+strconv.Quote(parsed.Model))
+		return
 	}
 	pool := h.pool.Load()
 	if !pool.Serves(model) {
@@ -268,14 +282,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	promptEstimate := usage.EstimateTokens(int64(len(parsed.Messages) + len(parsed.Prompt) + len(parsed.Input)))
 	var charge int64   // what the request is settled at; 0 unless a backend did work
 	var reserved int64 // the up-front charge, kept when the real cost is unknowable
-	if h.Budget != nil {
+	if budget > 0 {
 		completion := h.DefaultReserve
 		if parsed.MaxCompletionTokens != nil {
 			completion = *parsed.MaxCompletionTokens
 		} else if parsed.MaxTokens != nil {
 			completion = *parsed.MaxTokens
 		}
-		resv, ok, err := h.Budget.Reserve(caller, promptEstimate+max(0, completion), h.BudgetTokens)
+		resv, ok, err := h.Budget.Reserve(caller, promptEstimate+max(0, completion), budget)
 		if err != nil {
 			metrics.Rejected.WithLabelValues("token_budget_unavailable").Inc()
 			w.Header().Set("Retry-After", "1")
@@ -316,7 +330,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		tried = append(tried, b)
-		res := h.forward(w, r, model, b, body, cacheable)
+		res := h.forward(w, r, model, b, body, cacheable, budget > 0)
 		release()
 		if res.wrote {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, strconv.Itoa(res.status)).Inc()
@@ -470,7 +484,9 @@ func (h *Handler) recordUsage(r *http.Request, model, backendName string, res ou
 		return promptEstimate + completion
 	}
 	label := "anonymous"
-	if id := apiauth.Identity(r.Context()); id != "" {
+	if p := apiauth.PolicyOf(r.Context()); p != nil && p.Name != "" {
+		label = p.Name
+	} else if id := apiauth.Identity(r.Context()); id != "" {
 		label = id[:12]
 	}
 	metrics.Tokens.WithLabelValues(model, backendName, label, "prompt").Add(float64(res.tokens.Prompt))
@@ -684,7 +700,7 @@ func retryable(status int) bool {
 // is set in the result, nothing has reached the client and the caller can
 // retry another backend. When tee is true, the response body (including an
 // SSE stream, verbatim) is also captured for the cache.
-func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, b *backend.Backend, body []byte, tee bool) (res outcome) {
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, b *backend.Backend, body []byte, tee, metered bool) (res outcome) {
 	outURL := b.URL.JoinPath(b.PathPrefix, r.URL.EscapedPath())
 	outURL.RawQuery = r.URL.RawQuery
 
@@ -707,7 +723,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	if b.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+b.APIKey)
 	}
-	if tee || h.Budget != nil {
+	if tee || metered {
 		// Cached bytes must be replayable to anyone, and a compressed body
 		// can't be metered, which would let a caller dodge the budget.
 		req.Header.Set("Accept-Encoding", "identity")
@@ -812,6 +828,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	}
 }
 
+// BudgetFor is the token budget that applies to a caller with policy p, or 0
+// for none.
+func (h *Handler) BudgetFor(p *apiauth.Policy) int64 {
+	if p != nil && p.BudgetTokens > 0 {
+		return p.BudgetTokens
+	}
+	return h.BudgetTokens
+}
+
 // callerLimit caps requests in flight per caller. Zero max means no cap.
 type callerLimit struct {
 	max      int
@@ -826,21 +851,26 @@ func (h *Handler) SetMaxConcurrentPerCaller(n int) {
 	h.perCaller = callerLimit{max: n, inflight: map[string]int{}}
 }
 
-func (l *callerLimit) acquire(caller string) bool {
-	if l.max <= 0 {
+// acquire takes a slot for caller under limit max, which is the gateway
+// setting or the caller's own.
+func (l *callerLimit) acquire(caller string, max int) bool {
+	if max <= 0 {
 		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.inflight[caller] >= l.max {
+	if l.inflight == nil {
+		l.inflight = map[string]int{}
+	}
+	if l.inflight[caller] >= max {
 		return false
 	}
 	l.inflight[caller]++
 	return true
 }
 
-func (l *callerLimit) release(caller string) {
-	if l.max <= 0 {
+func (l *callerLimit) release(caller string, max int) {
+	if max <= 0 {
 		return
 	}
 	l.mu.Lock()

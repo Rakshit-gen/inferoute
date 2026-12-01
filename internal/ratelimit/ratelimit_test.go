@@ -11,8 +11,8 @@ import (
 )
 
 func TestMiddlewareAllowsThenRejectsBurst(t *testing.T) {
-	l := New(1, 2) // 1 req/s refill, burst of 2
-	handler := Middleware(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// 1 req/s refill, burst of 2
+	handler := Middleware(New(), Rate{1, 2}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -38,9 +38,8 @@ func TestMiddlewareAllowsThenRejectsBurst(t *testing.T) {
 }
 
 func TestMiddlewareIsolatesKeys(t *testing.T) {
-	l := New(1, 1)
 	keys := []string{"key-a", "key-b", "key-c"}
-	handler := apiauth.New(keys).Middleware(Middleware(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := apiauth.New(keys).Middleware(Middleware(New(), Rate{1, 1}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})))
 
@@ -56,7 +55,7 @@ func TestMiddlewareIsolatesKeys(t *testing.T) {
 }
 
 func TestRejectionCarriesRetryAfter(t *testing.T) {
-	h := Middleware(New(0.1, 1), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	h := Middleware(New(), Rate{0.1, 1}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	rec := httptest.NewRecorder()
@@ -67,7 +66,7 @@ func TestRejectionCarriesRetryAfter(t *testing.T) {
 }
 
 func TestUnverifiedTokensShareTheIPBucket(t *testing.T) {
-	h := Middleware(New(1, 1), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	h := Middleware(New(), Rate{1, 1}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	for i, token := range []string{"Bearer a", "Bearer b"} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		req.Header.Set("Authorization", token)
@@ -110,8 +109,8 @@ func TestClientIP(t *testing.T) {
 }
 
 func TestSweepRemovesOnlyRefilledBuckets(t *testing.T) {
-	l := New(1, 10)
-	l.Allow("k")
+	l := New()
+	l.Allow("k", 1, 10)
 	l.sweep(time.Now().Add(5 * time.Second))
 	if len(l.limiters) != 1 {
 		t.Fatal("a bucket still refilling must be kept")
@@ -119,5 +118,43 @@ func TestSweepRemovesOnlyRefilledBuckets(t *testing.T) {
 	l.sweep(time.Now().Add(11 * time.Second))
 	if len(l.limiters) != 0 {
 		t.Fatal("a refilled bucket must be removed")
+	}
+}
+
+func TestKeyPolicyOverridesTheDefaultRate(t *testing.T) {
+	gate := apiauth.New(nil)
+	gate.SetKeys([]apiauth.Key{
+		{Token: "plain"},
+		{Token: "batch", Policy: apiauth.Policy{RPS: 1, Burst: 3}},
+	})
+	h := gate.Middleware(Middleware(New(), Rate{1, 1}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})))
+	allowed := func(key string) (n int) {
+		for range 5 {
+			r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			r.Header.Set("Authorization", "Bearer "+key)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code == http.StatusOK {
+				n++
+			}
+		}
+		return n
+	}
+	if got := allowed("plain"); got != 1 {
+		t.Fatalf("default key got %d of 5 through, want burst 1", got)
+	}
+	if got := allowed("batch"); got != 3 {
+		t.Fatalf("key with its own rate got %d of 5 through, want burst 3", got)
+	}
+}
+
+func TestZeroDefaultLeavesKeysWithoutARateUnlimited(t *testing.T) {
+	h := Middleware(New(), Rate{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for range 50 {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d with no default rate", rec.Code)
+		}
 	}
 }

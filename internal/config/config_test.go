@@ -67,7 +67,7 @@ func TestExpandsSecretsFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.APIKeys[0] != "sk-env" || cfg.Backends[0].APIKey != "up-env" {
+	if cfg.APIKeys[0].Key != "sk-env" || cfg.Backends[0].APIKey != "up-env" {
 		t.Fatalf("secrets not expanded: %+v", cfg)
 	}
 }
@@ -164,4 +164,37 @@ func TestUsageConfig(t *testing.T) {
 	}
 	wantErr(t, `{"usage":{"budget_tokens":-1},`+oneBackend+`}`, "budget_tokens")
 	wantErr(t, `{"usage":{"budget_window":"0s"},`+oneBackend+`}`, "budget_window")
+}
+
+func TestAPIKeysTakeStringsOrObjects(t *testing.T) {
+	t.Setenv("BATCH_KEY", "sk-batch")
+	cfg, err := load(t, `{"api_keys":["sk-plain",{"key":"${BATCH_KEY}","name":"batch","models":["m"],
+		"rate_limit":{"requests_per_second":2,"burst":4},"budget_tokens":1000,"max_concurrent":3,"priority":-1}],
+		"backends":[{"name":"a","url":"http://a:1","models":["m"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIKeys[0].Key != "sk-plain" || cfg.APIKeys[0].Name != "" {
+		t.Fatalf("plain key = %+v", cfg.APIKeys[0])
+	}
+	k := cfg.APIKeys[1]
+	if k.Key != "sk-batch" || k.Name != "batch" || k.RateLimit.Burst != 4 || k.BudgetTokens != 1000 || k.MaxConcurrent != 3 || k.Priority != -1 {
+		t.Fatalf("object key = %+v", k)
+	}
+}
+
+func TestAPIKeyObjectsAreValidated(t *testing.T) {
+	back := `"backends":[{"name":"a","url":"http://a:1","models":["m"]}]`
+	for name, keys := range map[string]string{
+		"unknown field":   `[{"key":"k","budget":5}]`,
+		"duplicate name":  `[{"key":"k1","name":"x"},{"key":"k2","name":"x"}]`,
+		"unserved model":  `[{"key":"k","models":["nope"]}]`,
+		"zero rate":       `[{"key":"k","rate_limit":{"requests_per_second":0,"burst":1}}]`,
+		"negative budget": `[{"key":"k","budget_tokens":-1}]`,
+		"missing key":     `[{"name":"x"}]`,
+	} {
+		if _, err := load(t, `{"api_keys":`+keys+`,`+back+`}`); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 }

@@ -989,3 +989,81 @@ func TestLatencyIsMeasuredFromTheFirstByte(t *testing.T) {
 		t.Fatalf("a 500 counted as a latency sample (%vms); fast errors must not look fast", snap[1].LatencyMS)
 	}
 }
+
+// withKeys puts h behind a gate holding keys, as inferouted does.
+func withKeys(h *Handler, keys ...apiauth.Key) http.Handler {
+	gate := apiauth.New(nil)
+	gate.SetKeys(keys)
+	h.CallerKey = func(r *http.Request) string { return "key:" + apiauth.Identity(r.Context()) }
+	return gate.Middleware(h)
+}
+
+func TestKeyModelAllowlistAppliesAfterAliases(t *testing.T) {
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) })
+	h := New(testPool(t,
+		config.Backend{Name: "small", URL: url, Models: []string{"llama-8b"}},
+		config.Backend{Name: "big", URL: url, Models: []string{"llama-70b"}},
+	))
+	h.SetAliases(map[string]string{"cheap": "llama-8b", "sneaky": "llama-70b"})
+	gw := withKeys(h, apiauth.Key{Token: "intern", Policy: apiauth.Policy{Models: []string{"llama-8b"}}})
+
+	for model, want := range map[string]int{"llama-8b": 200, "cheap": 200, "llama-70b": 403, "sneaky": 403} {
+		rec := post(gw, `{"model":"`+model+`"}`, "Authorization", "Bearer intern")
+		if rec.Code != want {
+			t.Errorf("%s: status %d, want %d (%s)", model, rec.Code, want, rec.Body)
+		}
+	}
+}
+
+func TestKeyBudgetOverridesTheDefault(t *testing.T) {
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"usage":{"prompt_tokens":40,"completion_tokens":10}}`)
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.Budget, h.BudgetTokens, h.DefaultReserve = usage.NewLocal(time.Hour), 0, 1
+	gw := withKeys(h,
+		apiauth.Key{Token: "free"},
+		apiauth.Key{Token: "capped", Policy: apiauth.Policy{Name: "capped", BudgetTokens: 60}},
+	)
+	for i := range 3 {
+		if rec := post(gw, modelBody, "Authorization", "Bearer free"); rec.Code != 200 {
+			t.Fatalf("key without a budget, request %d: %d", i, rec.Code)
+		}
+	}
+	codes := []int{}
+	for range 3 {
+		codes = append(codes, post(gw, modelBody, "Authorization", "Bearer capped").Code)
+	}
+	// 50 tokens used after the first; the second still fits under 60 when
+	// it starts, the third does not.
+	if codes[0] != 200 || codes[1] != 200 || codes[2] != http.StatusTooManyRequests {
+		t.Fatalf("capped key statuses %v, want [200 200 429]", codes)
+	}
+	if got := testutil.ToFloat64(metrics.Tokens.WithLabelValues("m", "a", "capped", "prompt")); got != 80 {
+		t.Fatalf("tokens under the key's name = %v, want 80", got)
+	}
+}
+
+func TestKeyMaxConcurrentOverridesTheDefault(t *testing.T) {
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrentPerCaller(1)
+	gw := withKeys(h, apiauth.Key{Token: "batch", Policy: apiauth.Policy{MaxConcurrent: 2}})
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { post(gw, modelBody, "Authorization", "Bearer batch") })
+	}
+	<-entered
+	<-entered
+	third := post(gw, modelBody, "Authorization", "Bearer batch")
+	close(release)
+	wg.Wait()
+	if third.Code != http.StatusTooManyRequests {
+		t.Fatalf("third concurrent request: %d, want 429 at the key's cap of 2", third.Code)
+	}
+}

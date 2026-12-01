@@ -89,7 +89,10 @@ Repeated failures eject a backend for a while, but never more than a third
 of them, and never the last one for a model.
 
 **Rate limits and token budgets.** Token-bucket limits per API key, and
-token budgets per key per window. Budgets reserve `max_tokens` before the
+token budgets per key per window. Each key can carry its own limits, a
+model allowlist and a name that labels its token metrics, so an intern key
+can be held to the 8B model at 1 req/s while a batch job gets a larger
+budget. Budgets reserve `max_tokens` before the
 request is sent, so a burst of parallel requests cannot blow far past the
 limit, then settle to what the backend reported. Both can be shared across
 replicas through Redis. If Redis goes away, each replica counts on its own
@@ -120,7 +123,12 @@ the binary itself.
     {"name": "vllm-a", "url": "http://10.0.0.11:8000", "models": ["llama3"]},
     {"name": "vllm-b", "url": "http://10.0.0.12:8000", "models": ["llama3"]}
   ],
-  "api_keys": ["${INFEROUTE_KEY}"]
+  "api_keys": [
+    "${INFEROUTE_KEY}",
+    {"key": "${BATCH_KEY}", "name": "batch", "models": ["llama3"],
+     "rate_limit": {"requests_per_second": 2, "burst": 4},
+     "budget_tokens": 5000000, "max_concurrent": 16}
+  ]
 }
 ```
 

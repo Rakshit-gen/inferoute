@@ -26,7 +26,9 @@ func testApp(t *testing.T, keys ...string) *app {
 	cfg := &config.Config{
 		LoadBalancing: "round_robin",
 		Backends:      []config.Backend{{Name: "a", URL: "http://a:1", Models: []string{"m"}}},
-		APIKeys:       keys,
+	}
+	for _, k := range keys {
+		cfg.APIKeys = append(cfg.APIKeys, config.APIKey{Key: k})
 	}
 	pool, err := backend.NewPool(cfg.Backends)
 	if err != nil {
@@ -249,4 +251,32 @@ func TestReadyzFailsWhileDraining(t *testing.T) {
 	if rec := get(a.routes(), "/readyz"); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("while draining: %d", rec.Code)
 	}
+}
+
+func TestModelsListOnlyWhatTheKeyMayUse(t *testing.T) {
+	a := testApp(t)
+	a.h.SetPool(testPoolOf(t, "small", "big"))
+	a.h.SetAliases(map[string]string{"cheap": "small", "best": "big"})
+	a.gate.SetKeys([]apiauth.Key{{Token: "all"}, {Token: "intern", Policy: apiauth.Policy{Models: []string{"small"}}}})
+	h := a.routes()
+	body := get(h, "/v1/models", "Authorization", "Bearer intern").Body.String()
+	if !strings.Contains(body, `"small"`) || !strings.Contains(body, `"cheap"`) || strings.Contains(body, `"big"`) || strings.Contains(body, `"best"`) {
+		t.Fatalf("restricted key sees %s", body)
+	}
+	if body := get(h, "/v1/models", "Authorization", "Bearer all").Body.String(); !strings.Contains(body, `"best"`) {
+		t.Fatalf("unrestricted key sees %s", body)
+	}
+}
+
+func testPoolOf(t *testing.T, models ...string) *backend.Pool {
+	t.Helper()
+	var specs []config.Backend
+	for _, m := range models {
+		specs = append(specs, config.Backend{Name: m, URL: "http://" + m + ":1", Models: []string{m}})
+	}
+	p, err := backend.NewPool(specs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

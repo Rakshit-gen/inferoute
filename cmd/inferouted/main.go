@@ -103,7 +103,9 @@ func main() {
 	}
 
 	h.StreamUsage = cfg.Usage.StreamUsage
-	if cfg.Usage.BudgetTokens > 0 {
+	// The budget store and the rate limiter always exist, so a reload can
+	// give a key its own budget or rate; callers without one pass through.
+	{
 		window := time.Duration(cfg.Usage.BudgetWindow)
 		if cfg.Usage.RedisAddr != "" {
 			b, err := usage.NewRedis(cfg.Usage.RedisAddr, window, time.Duration(cfg.RedisTimeout))
@@ -117,26 +119,34 @@ func main() {
 		}
 		h.BudgetTokens = cfg.Usage.BudgetTokens
 		h.DefaultReserve = cfg.Usage.DefaultReserveTokens
-		log.Printf("inferouted: token budget of %d per caller every %s", cfg.Usage.BudgetTokens, window)
+		if cfg.Usage.BudgetTokens > 0 {
+			log.Printf("inferouted: token budget of %d per caller every %s", cfg.Usage.BudgetTokens, window)
+		}
 	}
 
 	var handler http.Handler = h
-	if cfg.RateLimit.Enabled {
+	{
+		var def ratelimit.Rate
+		if cfg.RateLimit.Enabled {
+			def = ratelimit.Rate{RPS: cfg.RateLimit.RequestsPerSecond, Burst: cfg.RateLimit.Burst}
+		}
 		var limiter ratelimit.Allower
 		if cfg.RateLimit.RedisAddr != "" {
-			limiter, err = ratelimit.NewRedis(cfg.RateLimit.RedisAddr, cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst, time.Duration(cfg.RedisTimeout))
+			limiter, err = ratelimit.NewRedis(cfg.RateLimit.RedisAddr, time.Duration(cfg.RedisTimeout))
 			if err != nil {
 				log.Fatalf("inferouted: %v", err)
 			}
-			log.Printf("inferouted: rate limiting enabled at %.1f req/s, burst %d, per API key, shared via redis", cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
 		} else {
-			limiter = ratelimit.New(cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
-			log.Printf("inferouted: rate limiting enabled at %.1f req/s, burst %d, per API key", cfg.RateLimit.RequestsPerSecond, cfg.RateLimit.Burst)
+			limiter = ratelimit.New()
 		}
-		handler = ratelimit.MiddlewareBehind(limiter, cfg.TrustedProxies, h)
+		if cfg.RateLimit.Enabled {
+			log.Printf("inferouted: rate limiting at %.1f req/s, burst %d (shared via redis: %t)", def.RPS, def.Burst, cfg.RateLimit.RedisAddr != "")
+		}
+		handler = ratelimit.MiddlewareBehind(limiter, def, cfg.TrustedProxies, h)
 	}
 
-	gate := apiauth.New(cfg.APIKeys)
+	gate := apiauth.New(nil)
+	gate.SetKeys(gateKeys(cfg))
 	gate.ClientIP = func(r *http.Request) string { return ratelimit.ClientIP(r, trusted) }
 	if gate.Required() {
 		log.Printf("inferouted: API-key auth enabled (%d key(s))", len(cfg.APIKeys))
@@ -224,4 +234,17 @@ func withCORS(h http.Handler, allowed []string) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// gateKeys turns the configured keys into the gate's form.
+func gateKeys(cfg *config.Config) []apiauth.Key {
+	out := make([]apiauth.Key, len(cfg.APIKeys))
+	for i, k := range cfg.APIKeys {
+		p := apiauth.Policy{Name: k.Name, Models: k.Models, BudgetTokens: k.BudgetTokens, MaxConcurrent: k.MaxConcurrent, Priority: k.Priority}
+		if k.RateLimit != nil {
+			p.RPS, p.Burst = k.RateLimit.RequestsPerSecond, k.RateLimit.Burst
+		}
+		out[i] = apiauth.Key{Token: k.Key, Policy: p}
+	}
+	return out
 }
