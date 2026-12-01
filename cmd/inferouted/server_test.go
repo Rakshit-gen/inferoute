@@ -35,7 +35,7 @@ func testApp(t *testing.T, keys ...string) *app {
 		t.Fatal(err)
 	}
 	h := proxy.New(pool)
-	a := &app{h: h, gate: apiauth.New(keys), proxied: h, disc: newDiscoverer(), specs: cfg.Backends}
+	a := &app{h: h, gate: apiauth.New(keys), proxied: h, disc: newDiscoverer(), specs: cfg.Backends, reloads: make(chan chan error)}
 	a.cfg.Store(cfg)
 	return a
 }

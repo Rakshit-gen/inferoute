@@ -121,7 +121,9 @@ Prompts are never stored, and responses can be encrypted.
 between stream chunks and output tokens per second per backend, JSON access
 logs, `X-Request-Id`,
 `/healthz` and `/readyz`, a drain delay on `SIGTERM`, config reload on
-`SIGHUP`, and TLS. There is also a documentation page at `/docs`, served by
+`SIGHUP`, and TLS. With an `admin_key`, `/admin/` can drain a backend
+before you restart it, reload the config and report what went wrong, and
+show every backend's state. There is also a documentation page at `/docs`, served by
 the binary itself.
 
 ## Configuration

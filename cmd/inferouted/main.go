@@ -164,32 +164,19 @@ func main() {
 		return out
 	})
 
-	a := &app{h: h, gate: gate, proxied: handler, disc: disc, specs: specs}
+	a := &app{h: h, gate: gate, proxied: handler, disc: disc, specs: specs, reloads: make(chan chan error)}
+	a.reloadedAt.Store(time.Now().Unix())
 	a.cfg.Store(cfg)
 
 	// A SIGHUP reloads backends, aliases, API keys and health settings from
 	// configPath without a restart. Rate limit and cache settings are not
 	// reloaded.
-	// The same goroutine re-resolves DNS-discovered backends, so pool swaps
-	// never race.
-	go func() {
-		refresh := time.NewTicker(time.Duration(cfg.DiscoveryInterval))
-		defer refresh.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-refresh.C:
-				a.rediscover(ctx, &stopHealthChecks)
-			case <-hup:
-				if err := a.reload(ctx, *configPath, &stopHealthChecks); err != nil {
-					log.Printf("inferouted: reload: %v (keeping current config)", err)
-					continue
-				}
-				log.Printf("inferouted: reloaded config from %s", *configPath)
-			}
-		}
-	}()
+	// The same goroutine serves /admin/reload and re-resolves DNS-discovered
+	// backends, so pool swaps never race.
+	go a.run(ctx, *configPath, hup, time.Duration(cfg.DiscoveryInterval), &stopHealthChecks)
+	if cfg.AdminKey != "" {
+		log.Printf("inferouted: admin API enabled under /admin/")
+	}
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {

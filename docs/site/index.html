@@ -313,6 +313,7 @@ $ inferouted -h                            <span class="dim"># prints usage and 
         <tr><td><code>GET /v1/models</code></td><td>OpenAI-compatible model list: every model a backend serves plus every alias, less any the caller's key may not use. SDKs call this to populate model pickers.</td></tr>
         <tr><td><code>GET /v1/backends</code></td><td>JSON snapshot of every backend's name, URL, models, and current health.</td></tr>
         <tr><td><code>GET /v1/config</code></td><td>Active model aliases, health-check interval, and whether rate limiting, caching, token budgets, and API-key auth are on.</td></tr>
+        <tr><td><code>GET /admin/state</code>, <code>POST /admin/backends/{name}/drain</code>, <code>/undrain</code>, <code>POST /admin/reload</code></td><td>Only with <code>admin_key</code> set, and only for that key. Inspect backends and the queue, take a backend out of rotation while its requests finish, and reload the config with the result in the response.</td></tr>
         <tr><td><code>GET /v1/usage</code></td><td>The caller's token budget: <code>budget_tokens</code>, <code>used_tokens</code>, <code>remaining</code>, <code>resets_at</code>, using the key's own budget if it has one. 404 when the caller has no budget.</td></tr>
         <tr><td><code>GET /healthz</code></td><td>Liveness probe: always 200 once the process is up.</td></tr>
         <tr><td><code>GET /readyz</code></td><td>Readiness probe: 503 while no backend can take traffic, or while draining after <code>SIGTERM</code>.</td></tr>

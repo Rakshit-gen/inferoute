@@ -16,6 +16,9 @@
 - `"discover": "dns"` on a backend makes one backend per address its host
   resolves to, re-resolved every `discovery_interval`, for Kubernetes
   headless Services.
+- Admin API behind its own `admin_key`: `/admin/state`, drain and undrain a
+  backend (kept across reloads), and `/admin/reload` that reports errors.
+  `/v1/backends` also shows `drained` and `ejected`.
 - Metrics for time to first byte, gaps between stream chunks, output tokens
   per second and each backend's latency estimate.
 

@@ -222,3 +222,16 @@ func TestDiscoverNeedsAnHTTPHostName(t *testing.T) {
 		t.Error("unknown discover accepted")
 	}
 }
+
+func TestAdminKeyRules(t *testing.T) {
+	back := `"backends":[{"name":"a","url":"http://a:1","models":["m"]}]`
+	for body, ok := range map[string]bool{
+		`{"admin_key":"0123456789abcdef",` + back + `}`:                                 true,
+		`{"admin_key":"short",` + back + `}`:                                            false,
+		`{"admin_key":"0123456789abcdef","api_keys":["0123456789abcdef"],` + back + `}`: false,
+	} {
+		if _, err := load(t, body); (err == nil) != ok {
+			t.Errorf("%s: err = %v", body, err)
+		}
+	}
+}

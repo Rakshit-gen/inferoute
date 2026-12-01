@@ -13,6 +13,7 @@ import (
 	"os"
 	urlpath "path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -221,6 +222,10 @@ type Config struct {
 	QueueSize int `json:"queue_size"`
 	// QueueTimeout is the longest a request waits for a slot.
 	QueueTimeout Duration `json:"queue_timeout"`
+	// AdminKey enables /admin/ (drain, reload, state) for callers that
+	// send it as a bearer token. Empty leaves /admin/ off. It is separate
+	// from api_keys so client keys cannot drain backends.
+	AdminKey string `json:"admin_key"`
 	// DiscoveryInterval is how often DNS-discovered backends are
 	// re-resolved.
 	DiscoveryInterval Duration `json:"discovery_interval"`
@@ -298,6 +303,9 @@ func (c *Config) expandSecrets() (err error) {
 			return fmt.Errorf("api_keys[%d]: %w", i, err)
 		}
 	}
+	if c.AdminKey, err = expandSecret(c.AdminKey); err != nil {
+		return fmt.Errorf("admin_key: %w", err)
+	}
 	if c.RateLimit.RedisAddr, err = expandSecret(c.RateLimit.RedisAddr); err != nil {
 		return fmt.Errorf("rate_limit.redis_addr: %w", err)
 	}
@@ -367,6 +375,12 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
+	}
+	if cfg.AdminKey != "" && len(cfg.AdminKey) < 16 {
+		return nil, fmt.Errorf("config %s: admin_key must be at least 16 characters", path)
+	}
+	if slices.ContainsFunc(cfg.APIKeys, func(k APIKey) bool { return cfg.AdminKey != "" && k.Key == cfg.AdminKey }) {
+		return nil, fmt.Errorf("config %s: admin_key must not also be an api_keys entry", path)
 	}
 	if cfg.DiscoveryInterval <= 0 {
 		return nil, fmt.Errorf("config %s: discovery_interval must be positive", path)

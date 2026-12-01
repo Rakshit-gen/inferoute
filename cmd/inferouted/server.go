@@ -41,6 +41,9 @@ type app struct {
 	// DNS discovery) are used only by the goroutine that applies reloads.
 	disc  *discoverer
 	specs []config.Backend
+
+	reloads    chan chan error // /admin/reload asks the reload goroutine
+	reloadedAt atomic.Int64    // unix seconds of the last config load
 }
 
 // routes builds the HTTP API. Everything under /v1 and /metrics sits behind
@@ -58,6 +61,7 @@ func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", gated)
 	mux.Handle("/metrics", gated)
+	mux.Handle("/admin/", a.adminRoutes(a.cfg.Load().AdminKey))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		if a.draining.Load() || !a.h.CurrentPool().AnyHealthy() {
@@ -177,6 +181,7 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	if err := a.swapPool(ctx, cfg, a.disc.expand(ctx, cfg.Backends), stopHealth); err != nil {
 		return err
 	}
+	a.reloadedAt.Store(time.Now().Unix())
 	a.h.SetAliases(cfg.ModelAliases)
 	a.h.SetFallbacks(cfg.ModelFallbacks)
 	a.gate.SetKeys(gateKeys(cfg))

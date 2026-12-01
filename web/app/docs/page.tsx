@@ -228,6 +228,10 @@ const endpoints: [string, React.ReactNode][] = [
     'The active model aliases, the health-check interval, and whether rate limiting, caching, and API-key auth are on. This is what the dashboard reads to describe your gateway.',
   ],
   [
+    'GET /admin/state, POST /admin/backends/{name}/drain, /undrain, POST /admin/reload',
+    'Only when admin_key is set, and only for that key (client keys get 401). Inspect every backend and the queue, take a backend out of rotation while its running requests finish, and reload the config file with the result in the response (422 and the reason if it is rejected).',
+  ],
+  [
     'GET /v1/usage',
     'The calling key\'s token budget: budget_tokens, used_tokens, remaining, and resets_at. 404 when no budget is configured.',
   ],
