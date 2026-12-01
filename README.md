@@ -62,8 +62,10 @@ ollama pull llama3
 
 Install and run inferoute against them. The script downloads the latest
 release binary for macOS or Linux into `~/.local/bin` and checks it against
-the release's `checksums.txt` (with no release published it builds with
-`go install` instead):
+the release's `checksums.txt`. If [cosign](https://docs.sigstore.dev) is
+installed it also checks that `checksums.txt` was signed by this repo's
+release workflow (with no release published it builds with `go install`
+instead):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Rakshit-gen/inferoute/main/install.sh | sh
@@ -130,6 +132,28 @@ config in `config.docker.json`); `docker exec` into either Ollama container
 to `ollama pull llama3` before sending traffic. Semantic caching and
 Redis-backed rate limiting aren't included in the compose file — they need
 NuclaDB and/or Redis running alongside it, see below.
+
+### Container image and Kubernetes
+
+Each release publishes a multi-arch image to
+`ghcr.io/rakshit-gen/inferoute`, signed with cosign and carrying an SBOM and
+build provenance. Release archives come with SPDX SBOMs and a signed
+`checksums.txt`. To check the image:
+
+```sh
+cosign verify ghcr.io/rakshit-gen/inferoute:0.2.0 \
+  --certificate-identity-regexp '^https://github.com/Rakshit-gen/inferoute/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`deploy/helm/inferoute` is a Helm chart: the config lives in a Secret,
+`/readyz` is the readiness probe, `shutdown_drain_delay` is `5s` so pods
+leave the Service before they stop, and a PodDisruptionBudget keeps one
+replica up. Put your backends under `config` in `values.yaml`:
+
+```sh
+helm install gw deploy/helm/inferoute -f my-values.yaml
+```
 
 ### Deploy to Render
 

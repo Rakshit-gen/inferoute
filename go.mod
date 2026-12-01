@@ -2,6 +2,8 @@ module github.com/Rakshit-gen/inferoute
 
 go 1.25.4
 
+toolchain go1.26.11
+
 require (
 	github.com/prometheus/client_golang v1.24.1
 	github.com/redis/go-redis/v9 v9.22.0

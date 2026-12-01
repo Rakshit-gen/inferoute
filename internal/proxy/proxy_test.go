@@ -593,7 +593,7 @@ func TestServerErrorIsRelayedNotRetried(t *testing.T) {
 // traffic so a fleet that is failing everything isn't hit three times over.
 func TestRetriesStayWithinBudget(t *testing.T) {
 	var calls atomic.Int32
-	busy := func(w http.ResponseWriter, r *http.Request) { http.Error(w, "busy", 503) }
+	busy := func(w http.ResponseWriter, r *http.Request) { http.Error(w, "busy", http.StatusServiceUnavailable) }
 	h := New(testPool(t,
 		config.Backend{Name: "a", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}},
 		config.Backend{Name: "b", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}},

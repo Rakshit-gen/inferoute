@@ -1,0 +1,11 @@
+{{- if .Values.podDisruptionBudget }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "inferoute.name" . }}
+  labels: {{- include "inferoute.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels: {{- include "inferoute.labels" . | nindent 6 }}
+{{- end }}
