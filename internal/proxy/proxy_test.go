@@ -244,6 +244,16 @@ func TestServeHTTPCachesStreamingResponse(t *testing.T) {
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	})
+	fakeNuclaDB.HandleFunc("GET /v1/vectors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		md, ok := stored[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"vector": map[string]any{"metadata": md}})
+	})
 	fakeNuclaDB.HandleFunc("POST /v1/search", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -667,6 +677,16 @@ func memoryCache(t *testing.T) *cache.Cache {
 		defer mu.Unlock()
 		stored[body.ID] = body.Metadata
 	})
+	mux.HandleFunc("GET /v1/vectors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		md, ok := stored[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"vector": map[string]any{"metadata": md}})
+	})
 	mux.HandleFunc("POST /v1/search", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -721,6 +741,42 @@ func TestCacheIsPrivatePerCaller(t *testing.T) {
 	}
 	if rec := post(gate, body, "Authorization", "Bearer key-a"); rec.Header().Get("X-Inferoute-Cache") != "hit" {
 		t.Fatal("the same key should hit")
+	}
+}
+
+func TestToolRequestsAreNotCached(t *testing.T) {
+	h := cachedHandler(t, "m")
+	body := `{"model":"m","tools":[{"type":"function","function":{"name":"refund"}}],` + chat + `}`
+	post(h, body)
+	h.Drain(context.Background())
+	if rec := post(h, body); rec.Header().Get("X-Inferoute-Cache") == "hit" {
+		t.Fatal("a tool-calling request was answered from cache")
+	}
+}
+
+func TestAnonymousCallersDoNotShareCache(t *testing.T) {
+	h := cachedHandler(t, "m")
+	h.CallerKey = func(r *http.Request) string { return r.Header.Get("X-Ip") }
+	body := `{"model":"m",` + chat + `}`
+	post(h, body, "X-Ip", "10.0.0.1")
+	h.Drain(context.Background())
+	if rec := post(h, body, "X-Ip", "10.0.0.2"); rec.Header().Get("X-Inferoute-Cache") == "hit" {
+		t.Fatal("one anonymous client read another's cached response")
+	}
+}
+
+func TestReplaysGetFreshIDs(t *testing.T) {
+	for _, body := range []string{
+		`{"id":"chatcmpl-1","created":1,"choices":[]}`,
+		"data: {\"id\":\"chatcmpl-1\",\"created\":1}\n\ndata: [DONE]\n\n",
+	} {
+		got := string(freshIDs([]byte(body)))
+		if strings.Contains(got, "chatcmpl-1") || strings.Contains(got, `"created":1,`) || strings.Contains(got, `"created":1}`) {
+			t.Fatalf("ids not replaced: %s", got)
+		}
+		if strings.HasPrefix(body, "data:") && (!strings.HasSuffix(got, "data: [DONE]\n\n") || strings.Count(got, "\n\n") != 2) {
+			t.Fatalf("SSE framing changed: %q", got)
+		}
 	}
 }
 

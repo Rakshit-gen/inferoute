@@ -192,10 +192,12 @@ one). Plain-English rundown of each section:
 | `rate_limit.enabled` | Turn per-API-key rate limiting on or off. Off by default. |
 | `rate_limit.requests_per_second`, `.burst` | Steady-state rate and how many requests can burst above it before a caller starts getting `429`s. |
 | `rate_limit.redis_addr` | Leave empty for a per-instance limiter (fine for one gateway). Set to a `host:port` to share limit state across a fleet of inferoute instances via Redis instead. |
-| `cache.enabled` | Turn semantic response caching on or off. Off by default, and requires a running [NuclaDB](https://github.com/Rakshit-gen/NuclaDB) instance. |
-| `cache.nucladb_addr` | Where that NuclaDB instance is. |
-| `cache.embedding_backend_addr`, `.embedding_model` | Which Ollama-compatible server and model to use to turn a prompt into a vector for cache lookups. |
-| `cache.max_distance` | How close a cached prompt has to be to count as a hit — see the note below, the naming here is easy to get backwards. |
+| `cache.enabled` | Turn response caching on or off. Off by default, and requires a running [NuclaDB](https://github.com/Rakshit-gen/NuclaDB) instance and `api_keys` (or `cache.allow_without_api_keys`, which scopes entries per client address). |
+| `cache.mode` | `exact` (default): only an identical conversation is served from cache. `semantic`: earlier turns may be worded differently, within `max_distance`, but the last user message must be identical. |
+| `cache.nucladb_addr`, `.nucladb_api_key` | Where that NuclaDB instance is, and the key to send it. `http://` is refused for anything but loopback unless `cache.allow_plaintext` is set. |
+| `cache.embedding_backend_addr`, `.embedding_model`, `.embedding_api_key` | Which Ollama-compatible server and model turn a prompt into a vector. Exact mode only embeds when storing, because NuclaDB needs a vector for every entry. |
+| `cache.max_distance` | Semantic mode: how close a cached prompt has to be to count as a hit. Unset means `0.05`; `0` means identical embeddings only. See the note below, the naming is easy to get backwards. |
+| `cache.encryption_key` | Encrypts stored responses with AES-GCM under a key derived per scope. Prompts are never stored either way, only hashes of them. Supports `${VAR}`. |
 | `cache.tenant_id` | The NuclaDB tenant inferoute's cache vectors are stored under. |
 | `model_aliases` | Maps a requested model name to the one your backends actually serve, e.g. `{"gpt-4": "llama3"}` routes `gpt-4` requests to whatever backend lists `llama3`. Empty by default (no aliasing). |
 | `cors_origins` | Browser origins allowed to call the HTTP API directly. `["*"]` allows any origin; otherwise list each exactly. Empty by default, which allows none. The `web/` dashboard calls gateways from its server and does not need an entry. Non-browser clients send no `Origin` and are unaffected. |
@@ -207,7 +209,7 @@ one). Plain-English rundown of each section:
 | `upstream_timeout` | How long to wait for a backend's response headers, which for a non-streaming request is the whole generation. Defaults to `5m`. |
 | `stream_idle_timeout` | Longest allowed gap between response chunks. Defaults to `2m`. |
 | `shutdown_timeout` | How long running requests get to finish after `SIGTERM`. Defaults to `30s`. |
-| `cache.ttl`, `cache.lookup_timeout` | How long an entry may be served (default `24h`, `0s` keeps it indefinitely) and the limit on the lookup made before each request (default `2s`). |
+| `cache.ttl`, `cache.lookup_timeout` | How long an entry may be served (default `24h`, `0s` keeps it indefinitely) and the limit on the lookup made before each request (default `2s`). Expired entries are deleted from NuclaDB in the background. |
 | `usage.budget_tokens`, `.budget_window` | Tokens (prompt + completion, as the backend reports them) each caller may use per window, e.g. `1000000` per `24h` (the default window). `0`, the default, means no budget. A caller is an API key, or a client IP when `api_keys` is empty. Windows line up with the Unix epoch, so every instance agrees on when they reset. |
 | `usage.redis_addr` | Leave empty to count budgets per instance. Set to a Redis `host:port` or `redis://` URL to share them across instances. If Redis goes down, each instance counts on its own until it is back and then writes what it counted into Redis. `inferoute_redis_fallback{component}` is 1 during an outage. |
 | `usage.fail_closed` | With `usage.redis_addr` set, answer `503 token_budget_unavailable` while Redis is down instead of counting per instance. Off by default. |
@@ -269,13 +271,15 @@ Every field has a sane default except `backends`, which is required.
 - **API-key auth** (`api_keys` in config): an allowlist of bearer tokens.
   Non-empty means `/v1/*` and `/metrics` require a listed key (401
   otherwise); empty leaves the gateway open. Reloaded on `SIGHUP`.
-- **Semantic caching** (`cache` in config): chat requests — streaming
-  included — are embedded (via an Ollama-compatible `/api/embeddings`
-  endpoint), looked up in NuclaDB, and served from cache on a close match; a
-  cached streaming response is replayed as the exact bytes originally
-  captured. Misses are stored after the backend responds. Entries are private
-  to the caller, specific to the model and parameters, and expire after
-  `cache.ttl`. `Cache-Control: no-store` or `no-cache` skips the cache.
+- **Response caching** (`cache` in config): chat requests, streaming
+  included, are looked up in NuclaDB and a stored answer is replayed with a
+  new `id` and `created`. By default only an identical conversation hits; in
+  `semantic` mode the prompt is embedded and a close match with the same last
+  user message hits. Misses are stored after the backend responds. Entries
+  are private to the caller, specific to the model and parameters, hold no
+  plaintext prompt, and are deleted after `cache.ttl`. Requests that offer
+  the model tools are never cached, since their answer is an action.
+  `Cache-Control: no-store` or `no-cache` skips the cache.
 - **Config hot-reload**: `SIGHUP` reloads `backends`, `load_balancing`,
   `model_aliases`, `api_keys` and the health-check settings from the config file without dropping in-flight requests or restarting
   the process.
@@ -420,8 +424,15 @@ These defaults changed and can affect an existing deployment:
   retried on another backend, and a backend that is still generating when
   `upstream_timeout` runs out gets the client a `504` instead of a retry. Set
   `upstream_timeout` above your longest non-streaming generation.
-- Semantic cache entries are now separated by caller, model and parameters, so
-  entries written by older versions no longer match.
+- Cache entries are now separated by caller, model and parameters and keyed
+  differently, so entries written by older versions no longer match. Older
+  entries also hold the prompt in plaintext: delete the old tenant.
+- The cache now defaults to `exact` mode. Set `cache.mode` to `semantic` for
+  the old nearest-match behaviour (now also requiring the same last user
+  message). It needs `api_keys` or `cache.allow_without_api_keys`, and
+  refuses `http://` to remote hosts unless `cache.allow_plaintext` is set.
+- Budgets now reserve tokens before a request runs and charge an estimate for
+  responses without usage, so callers reach their budget sooner than before.
 - The dashboard refuses private gateway addresses in production unless
   `ALLOW_PRIVATE_GATEWAYS=true`, and only `org:admin` can change an
   organization's connections.
@@ -438,8 +449,7 @@ semantic caching — including caching a streaming response and replaying it
 on a hit — with real cache-hit/cache-miss behavior confirmed against a live
 NuclaDB instance and real Redis, not fakes.
 
-Not yet built: deleting expired cache entries (they stop being served after
-`cache.ttl` but stay in NuclaDB until overwritten), true latency-aware routing
+Not yet built: true latency-aware routing
 (`least_pending` approximates it), sharing `prefix_affinity`'s prefix memory
 across gateway instances, and TLS termination (put it behind a reverse
 proxy for that today).

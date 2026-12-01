@@ -86,6 +86,7 @@ func (a *app) config(w http.ResponseWriter, r *http.Request) {
 		},
 		"cache": map[string]any{
 			"enabled":      cfg.Cache.Enabled,
+			"mode":         cfg.Cache.Mode,
 			"max_distance": cfg.Cache.MaxDistance,
 		},
 		"api_keys_required": a.gate.Required(),

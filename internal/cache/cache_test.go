@@ -8,156 +8,229 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// fakeNuclaDB is just enough of the NuclaDB REST API for Lookup/Store to
-// exercise real HTTP round trips against: an in-memory single-vector store
-// with cosine-free "similarity" driven entirely by the test.
+// fakeNuclaDB is just enough of the NuclaDB REST API for the cache: an
+// in-memory store whose search honours equality filters and returns every
+// match at a distance the test chooses.
 type fakeNuclaDB struct {
-	stored map[string]struct {
-		values   []float32
-		metadata map[string]string
-	}
-	nextScore float32 // score to return from the next /v1/search call
+	mu        sync.Mutex
+	stored    map[string]map[string]string // id -> metadata
+	nextScore float32                      // distance reported by /v1/search
+	auth      string                       // last Authorization header seen
 }
 
-func newFakeNuclaDB() *fakeNuclaDB {
-	return &fakeNuclaDB{stored: map[string]struct {
-		values   []float32
-		metadata map[string]string
-	}{}}
-}
+func newFakeNuclaDB() *fakeNuclaDB { return &fakeNuclaDB{stored: map[string]map[string]string{}} }
 
 func (f *fakeNuclaDB) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/tenants", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("POST /v1/tenants", func(w http.ResponseWriter, r *http.Request) {})
 	mux.HandleFunc("POST /v1/vectors", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			ID       string            `json:"id"`
-			Values   []float32         `json:"values"`
 			Metadata map[string]string `json:"metadata"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		f.stored[body.ID] = struct {
-			values   []float32
-			metadata map[string]string
-		}{body.Values, body.Metadata}
-		w.WriteHeader(http.StatusOK)
+		f.mu.Lock()
+		f.stored[body.ID], f.auth = body.Metadata, r.Header.Get("Authorization")
+		f.mu.Unlock()
 	})
-	mux.HandleFunc("POST /v1/search", func(w http.ResponseWriter, r *http.Request) {
-		if len(f.stored) == 0 {
-			json.NewEncoder(w).Encode(map[string]any{"matches": []any{}})
+	mux.HandleFunc("GET /v1/vectors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		md, ok := f.stored[r.PathValue("id")]
+		f.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			return
 		}
-		var last string
-		for id := range f.stored {
-			last = id
+		json.NewEncoder(w).Encode(map[string]any{"vector": map[string]any{"metadata": md}})
+	})
+	mux.HandleFunc("POST /v1/search", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Filters map[string]string `json:"filters"`
 		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"matches": []map[string]any{{
-				"score":    f.nextScore,
-				"metadata": f.stored[last].metadata,
-			}},
-		})
+		json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		matches := []map[string]any{}
+	entries:
+		for _, md := range f.stored {
+			for k, v := range body.Filters {
+				if md[k] != v {
+					continue entries
+				}
+			}
+			matches = append(matches, map[string]any{"score": f.nextScore, "metadata": md})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"matches": matches})
+	})
+	mux.HandleFunc("POST /v1/vectors:delete", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Where []struct{ Key, Op, Value string } `json:"where"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		cutoff, _ := strconv.ParseInt(body.Where[0].Value, 10, 64)
+		f.mu.Lock()
+		n := 0
+		for id, md := range f.stored {
+			if at, _ := strconv.ParseInt(md[body.Where[0].Key], 10, 64); at < cutoff {
+				delete(f.stored, id)
+				n++
+			}
+		}
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{"deleted": n})
 	})
 	return mux
 }
 
 func fakeEmbedder(t *testing.T) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"embedding": []float32{0.1, 0.2, 0.3}})
 	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// testCache returns a cache over a fake NuclaDB and embedder.
+func testCache(t *testing.T, cfg Config) (*Cache, *fakeNuclaDB) {
+	db := newFakeNuclaDB()
+	srv := httptest.NewServer(db.handler())
+	t.Cleanup(srv.Close)
+	cfg.NuclaDBAddr, cfg.EmbeddingBackendAddr, cfg.EmbeddingModel, cfg.TenantID = srv.URL, fakeEmbedder(t).URL, "e", "t"
+	if cfg.MaxDistance == 0 {
+		cfg.MaxDistance = 0.1
+	}
+	return New(cfg), db
+}
+
+func key(msgs ...string) Key {
+	var m []Message
+	for i, s := range msgs {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		m = append(m, Message{Role: role, Content: s})
+	}
+	return NewKey(m)
+}
+
+func store(t *testing.T, c *Cache, scope string, k Key, body, ct string) {
+	t.Helper()
+	if err := c.Store(context.Background(), scope, k, nil, []byte(body), ct); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+}
+
+func lookup(t *testing.T, c *Cache, k Key) Result {
+	t.Helper()
+	r, err := c.Lookup(context.Background(), "s", k)
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	return r
 }
 
 func TestStoreThenLookupHit(t *testing.T) {
-	db := newFakeNuclaDB()
-	dbSrv := httptest.NewServer(db.handler())
-	defer dbSrv.Close()
-	embed := fakeEmbedder(t)
-	defer embed.Close()
-
-	c := New(Config{
-		NuclaDBAddr: dbSrv.URL, EmbeddingBackendAddr: embed.URL,
-		EmbeddingModel: "test-embed", MaxDistance: 0.1, TenantID: "t1",
-	})
-
-	if err := c.Store(context.Background(), "s", "what is go", nil, []byte(`{"answer":"a language"}`), "application/json"); err != nil {
-		t.Fatalf("Store: %v", err)
-	}
-
-	db.nextScore = 0.01 // near-zero distance: essentially the same vector
-	got, ct, hit, err := lookup(c, "what is go")
-	if err != nil {
-		t.Fatalf("Lookup: %v", err)
-	}
-	if !hit {
-		t.Fatal("expected cache hit within max distance")
-	}
-	if string(got) != `{"answer":"a language"}` {
-		t.Fatalf("unexpected cached body: %s", got)
-	}
-	if ct != "application/json" {
-		t.Fatalf("unexpected content type: %s", ct)
+	for _, semantic := range []bool{false, true} {
+		c, db := testCache(t, Config{Semantic: semantic})
+		db.nextScore = 0.01
+		store(t, c, "s", key("what is go"), `{"answer":"a language"}`, "application/json")
+		store(t, c, "s", key("stream me"), "data: chunk-0\n\n", "text/event-stream")
+		if r := lookup(t, c, key("what is go")); !r.Hit || string(r.Body) != `{"answer":"a language"}` || r.ContentType != "application/json" {
+			t.Fatalf("semantic=%v: %+v", semantic, r)
+		}
+		if r := lookup(t, c, key("stream me")); !r.Hit || r.ContentType != "text/event-stream" {
+			t.Fatalf("semantic=%v streaming: %+v", semantic, r)
+		}
 	}
 }
 
-func TestStoreThenLookupHitStreaming(t *testing.T) {
-	db := newFakeNuclaDB()
-	dbSrv := httptest.NewServer(db.handler())
-	defer dbSrv.Close()
-	embed := fakeEmbedder(t)
-	defer embed.Close()
+// Exact mode never serves a different prompt, however close its embedding.
+func TestExactModeNeedsIdenticalMessages(t *testing.T) {
+	c, db := testCache(t, Config{})
+	db.nextScore = 0 // every vector looks identical
+	store(t, c, "s", key("What is 2+2?"), "4", "application/json")
+	if lookup(t, c, key("What is 2+3?")).Hit {
+		t.Fatal("a different prompt was served from cache")
+	}
+}
 
-	c := New(Config{
-		NuclaDBAddr: dbSrv.URL, EmbeddingBackendAddr: embed.URL,
-		EmbeddingModel: "test-embed", MaxDistance: 0.1, TenantID: "t1",
-	})
-
-	sse := "data: chunk-0\n\ndata: chunk-1\n\n"
-	if err := c.Store(context.Background(), "s", "stream me", nil, []byte(sse), "text/event-stream"); err != nil {
-		t.Fatalf("Store: %v", err)
+// In semantic mode earlier turns may differ, but the question being asked
+// may not.
+func TestSemanticModeNeedsSameLastUserMessage(t *testing.T) {
+	c, db := testCache(t, Config{Semantic: true})
+	db.nextScore = 0
+	store(t, c, "s", key("hi", "hello", "What is 2+2?"), "4", "application/json")
+	if lookup(t, c, key("What is 2+3?")).Hit {
+		t.Fatal("a different question was served from cache")
 	}
-
-	db.nextScore = 0.01
-	got, ct, hit, err := lookup(c, "stream me")
-	if err != nil {
-		t.Fatalf("Lookup: %v", err)
-	}
-	if !hit {
-		t.Fatal("expected cache hit within max distance")
-	}
-	if string(got) != sse {
-		t.Fatalf("unexpected cached body: %s", got)
-	}
-	if ct != "text/event-stream" {
-		t.Fatalf("unexpected content type: %s", ct)
+	if !lookup(t, c, key("hey", "hello", "What is 2+2?")).Hit {
+		t.Fatal("same question with reworded history missed")
 	}
 }
 
 func TestLookupMissBeyondMaxDistance(t *testing.T) {
-	db := newFakeNuclaDB()
-	dbSrv := httptest.NewServer(db.handler())
-	defer dbSrv.Close()
-	embed := fakeEmbedder(t)
-	defer embed.Close()
-
-	c := New(Config{
-		NuclaDBAddr: dbSrv.URL, EmbeddingBackendAddr: embed.URL,
-		EmbeddingModel: "test-embed", MaxDistance: 0.05, TenantID: "t1",
-	})
-	c.Store(context.Background(), "s", "unrelated prompt", nil, []byte(`{"a":1}`), "application/json")
-
-	db.nextScore = 1.2 // large distance: an unrelated vector
-	_, _, hit, err := lookup(c, "something else entirely")
-	if err != nil {
-		t.Fatalf("Lookup: %v", err)
-	}
-	if hit {
+	c, db := testCache(t, Config{Semantic: true, MaxDistance: 0.05})
+	store(t, c, "s", key("q"), `{"a":1}`, "application/json")
+	db.nextScore = 1.2
+	if lookup(t, c, key("q")).Hit {
 		t.Fatal("expected miss beyond max distance")
+	}
+}
+
+// Messages whose joined text is the same are still different requests.
+func TestKeyIsUnambiguous(t *testing.T) {
+	a := NewKey([]Message{{Role: "user", Content: "a\nuser: b"}})
+	b := NewKey([]Message{{Role: "user", Content: "a"}, {Role: "user", Content: "b"}})
+	if a.text != b.text {
+		t.Fatalf("test premise: joined text differs: %q vs %q", a.text, b.text)
+	}
+	if a.exact == b.exact {
+		t.Fatal("different conversations share a cache key")
+	}
+}
+
+func TestEntriesHoldNoPlaintextPrompt(t *testing.T) {
+	c, db := testCache(t, Config{EncryptionKey: "k1", NuclaDBAPIKey: "db-secret"})
+	store(t, c, "s", key("my secret question"), "my secret answer", "application/json")
+	for _, md := range db.stored {
+		for k, v := range md {
+			if strings.Contains(v, "secret") {
+				t.Fatalf("metadata %s holds plaintext: %q", k, v)
+			}
+		}
+	}
+	if db.auth != "Bearer db-secret" {
+		t.Fatalf("NuclaDB saw Authorization %q", db.auth)
+	}
+	if r := lookup(t, c, key("my secret question")); string(r.Body) != "my secret answer" {
+		t.Fatalf("sealed entry did not open: %+v", r)
+	}
+	other := New(Config{NuclaDBAddr: c.cfg.NuclaDBAddr, TenantID: "t", EncryptionKey: "k2"})
+	if lookup(t, other, key("my secret question")).Hit {
+		t.Fatal("an entry opened under the wrong key")
+	}
+}
+
+func TestSweepDeletesExpiredEntries(t *testing.T) {
+	c, db := testCache(t, Config{TTL: time.Hour})
+	store(t, c, "s", key("old"), "a", "application/json")
+	store(t, c, "s", key("new"), "b", "application/json")
+	for _, md := range db.stored {
+		if md["key"] == key("old").exact {
+			md["stored_at"] = strconv.FormatInt(time.Now().Add(-2*time.Hour).Unix(), 10)
+		}
+	}
+	if n, err := c.Sweep(context.Background()); err != nil || n != 1 || len(db.stored) != 1 {
+		t.Fatalf("swept %d (%v), %d left", n, err, len(db.stored))
 	}
 }
 
@@ -192,23 +265,13 @@ func TestParseMessages(t *testing.T) {
 	}
 }
 
-func lookup(c *Cache, text string) ([]byte, string, bool, error) {
-	r, err := c.Lookup(context.Background(), "s", text)
-	return r.Body, r.ContentType, r.Hit, err
-}
-
 func TestLookupIgnoresOtherScopes(t *testing.T) {
-	db := newFakeNuclaDB()
-	dbSrv := httptest.NewServer(db.handler())
-	defer dbSrv.Close()
-	embed := fakeEmbedder(t)
-	defer embed.Close()
-	c := New(Config{NuclaDBAddr: dbSrv.URL, EmbeddingBackendAddr: embed.URL, EmbeddingModel: "e", MaxDistance: 0.1, TenantID: "t"})
-	if err := c.Store(context.Background(), "other", "q", nil, []byte("a"), "application/json"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, hit, _ := lookup(c, "q"); hit {
-		t.Fatal("an entry from another scope must not hit")
+	for _, semantic := range []bool{false, true} {
+		c, _ := testCache(t, Config{Semantic: semantic})
+		store(t, c, "other", key("q"), "a", "application/json")
+		if lookup(t, c, key("q")).Hit {
+			t.Fatalf("semantic=%v: an entry from another scope hit", semantic)
+		}
 	}
 }
 
@@ -220,7 +283,7 @@ func TestLookupTimesOut(t *testing.T) {
 	defer slow.Close()
 	c := New(Config{NuclaDBAddr: slow.URL, EmbeddingBackendAddr: slow.URL, EmbeddingModel: "e", LookupTimeout: 30 * time.Millisecond})
 	start := time.Now()
-	if _, err := c.Lookup(context.Background(), "s", "q"); err == nil || time.Since(start) > time.Second {
+	if _, err := c.Lookup(context.Background(), "s", key("q")); err == nil || time.Since(start) > time.Second {
 		t.Fatalf("err = %v after %v", err, time.Since(start))
 	}
 }
@@ -233,8 +296,8 @@ func TestFailureBypassesCache(t *testing.T) {
 	}))
 	defer down.Close()
 	c := New(Config{NuclaDBAddr: down.URL, EmbeddingBackendAddr: down.URL, EmbeddingModel: "e"})
-	c.Lookup(context.Background(), "s", "q")
-	if _, err := c.Lookup(context.Background(), "s", "q"); !errors.Is(err, ErrUnavailable) || calls != 1 {
+	c.Lookup(context.Background(), "s", key("q"))
+	if _, err := c.Lookup(context.Background(), "s", key("q")); !errors.Is(err, ErrUnavailable) || calls != 1 {
 		t.Fatalf("err = %v, calls = %d", err, calls)
 	}
 }

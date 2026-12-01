@@ -65,12 +65,29 @@ type RateLimit struct {
 }
 
 type Cache struct {
-	Enabled              bool    `json:"enabled"`
-	NuclaDBAddr          string  `json:"nucladb_addr"`
-	EmbeddingBackendAddr string  `json:"embedding_backend_addr"`
-	EmbeddingModel       string  `json:"embedding_model"`
-	MaxDistance          float32 `json:"max_distance"`
-	TenantID             string  `json:"tenant_id"`
+	Enabled bool `json:"enabled"`
+	// Mode is "exact" (the default: only identical messages hit) or
+	// "semantic" (earlier turns may be worded differently, within
+	// MaxDistance, but the last user message must be identical).
+	Mode                 string `json:"mode"`
+	NuclaDBAddr          string `json:"nucladb_addr"`
+	NuclaDBAPIKey        string `json:"nucladb_api_key"`
+	EmbeddingBackendAddr string `json:"embedding_backend_addr"`
+	EmbeddingAPIKey      string `json:"embedding_api_key"`
+	EmbeddingModel       string `json:"embedding_model"`
+	// MaxDistance is the cosine distance a semantic match may be from the
+	// request. Unset means 0.05; 0 means identical embeddings only.
+	MaxDistance *float32 `json:"max_distance"`
+	TenantID    string   `json:"tenant_id"`
+	// EncryptionKey, if set, encrypts stored responses (AES-GCM, a key
+	// derived per scope). Prompts are never stored, only hashes of them.
+	EncryptionKey string `json:"encryption_key"`
+	// AllowWithoutAPIKeys enables the cache on a gateway with no api_keys.
+	// Entries are then scoped per client address.
+	AllowWithoutAPIKeys bool `json:"allow_without_api_keys"`
+	// AllowPlaintext permits http:// to NuclaDB and the embedder on hosts
+	// other than loopback, sending cached responses and keys unencrypted.
+	AllowPlaintext bool `json:"allow_plaintext"`
 	// LookupTimeout bounds the embed and search done before each request.
 	LookupTimeout Duration `json:"lookup_timeout"`
 	// TTL is how long an entry may be served. 0s keeps entries indefinitely.
@@ -161,6 +178,20 @@ func checkHTTPURL(raw string) error {
 	return nil
 }
 
+// secureOrLocal reports whether raw is https, or http to a loopback host.
+func secureOrLocal(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	ip, err := netip.ParseAddr(host)
+	return host == "localhost" || (err == nil && ip.IsLoopback())
+}
+
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // expandSecret replaces each ${VAR} in s with that environment variable.
@@ -197,6 +228,13 @@ func (c *Config) expandSecrets() (err error) {
 	}
 	if c.Usage.RedisAddr, err = expandSecret(c.Usage.RedisAddr); err != nil {
 		return fmt.Errorf("usage.redis_addr: %w", err)
+	}
+	for field, v := range map[string]*string{
+		"nucladb_api_key": &c.Cache.NuclaDBAPIKey, "embedding_api_key": &c.Cache.EmbeddingAPIKey, "encryption_key": &c.Cache.EncryptionKey,
+	} {
+		if *v, err = expandSecret(*v); err != nil {
+			return fmt.Errorf("cache.%s: %w", field, err)
+		}
 	}
 	return nil
 }
@@ -346,16 +384,30 @@ func Load(path string) (*Config, error) {
 			if err := checkHTTPURL(addr); err != nil {
 				return nil, fmt.Errorf("config %s: cache.%s: %w", path, field, err)
 			}
+			if !cfg.Cache.AllowPlaintext && !secureOrLocal(addr) {
+				return nil, fmt.Errorf("config %s: cache.%s uses http:// to a remote host; use https:// or set cache.allow_plaintext", path, field)
+			}
+		}
+		if len(cfg.APIKeys) == 0 && !cfg.Cache.AllowWithoutAPIKeys {
+			return nil, fmt.Errorf("config %s: cache.enabled needs api_keys, so cached answers belong to a caller; set cache.allow_without_api_keys to scope them per client address instead", path)
+		}
+		switch cfg.Cache.Mode {
+		case "":
+			cfg.Cache.Mode = "exact"
+		case "exact", "semantic":
+		default:
+			return nil, fmt.Errorf("config %s: cache.mode must be exact or semantic", path)
+		}
+		if cfg.Cache.MaxDistance == nil {
+			d := float32(0.05)
+			cfg.Cache.MaxDistance = &d
 		}
 		// Cosine distance runs from 0 (identical) to 2 (opposite).
-		if cfg.Cache.MaxDistance < 0 || cfg.Cache.MaxDistance > 2 {
+		if *cfg.Cache.MaxDistance < 0 || *cfg.Cache.MaxDistance > 2 {
 			return nil, fmt.Errorf("config %s: cache.max_distance must be between 0 and 2", path)
 		}
 		if cfg.Cache.TTL < 0 || cfg.Cache.LookupTimeout < 0 {
 			return nil, fmt.Errorf("config %s: cache.ttl and cache.lookup_timeout must not be negative", path)
-		}
-		if cfg.Cache.MaxDistance == 0 {
-			cfg.Cache.MaxDistance = 0.05
 		}
 		if cfg.Cache.TenantID == "" {
 			cfg.Cache.TenantID = "inferoute-cache"

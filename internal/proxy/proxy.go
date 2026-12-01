@@ -225,14 +225,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var messages []cache.Message
 	cacheable := false
-	if h.Cache != nil && !bypassesCache(r) {
+	if h.Cache != nil && !bypassesCache(r) && !usesTools(body) {
 		messages, cacheable = cache.ParseMessages(parsed.Messages)
 	}
-	var cacheKey, scope string
+	var cacheKey cache.Key
+	var scope string
 	var vector []float32
 	if cacheable {
-		cacheKey = cache.PromptText(messages)
-		scope = cacheScope(r, body)
+		cacheKey = cache.NewKey(messages)
+		scope = h.cacheScope(r, body)
 		if found, err := h.Cache.Lookup(r.Context(), scope, cacheKey); errors.Is(err, cache.ErrUnavailable) {
 			cacheable = false // don't queue writes against a cache that is down
 			metrics.CacheLookups.WithLabelValues("skipped").Inc()
@@ -244,7 +245,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", found.ContentType)
 			w.Header().Set("X-Inferoute-Cache", "hit")
 			w.Header().Set("X-Inferoute-Backend", "cache")
-			w.Write(found.Body)
+			w.Write(freshIDs(found.Body))
 			metrics.RequestsTotal.WithLabelValues(model, "cache", "200").Inc()
 			return
 		} else {
@@ -539,10 +540,24 @@ func bypassesCache(r *http.Request) bool {
 	return strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache")
 }
 
+// usesTools reports whether a request offers the model tools or functions.
+// Its answer is an action to take, not a fact to reuse, so it is not cached.
+func usesTools(body []byte) bool {
+	var f struct {
+		Tools      json.RawMessage `json:"tools"`
+		ToolChoice json.RawMessage `json:"tool_choice"`
+		Functions  json.RawMessage `json:"functions"`
+	}
+	_ = json.Unmarshal(body, &f)
+	set := func(r json.RawMessage) bool { return len(r) > 0 && string(r) != "null" && string(r) != "[]" }
+	return set(f.Tools) || set(f.ToolChoice) || set(f.Functions)
+}
+
 // cacheScope covers everything that changes the answer other than the
-// messages: the endpoint and all other body fields, including the resolved
-// model and stream flag.
-func cacheScope(r *http.Request, body []byte) string {
+// messages: who is asking, the endpoint and all other body fields,
+// including the resolved model and stream flag. Without API keys the caller
+// is the client address, so anonymous clients never share entries.
+func (h *Handler) cacheScope(r *http.Request, body []byte) string {
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(body, &fields)
 	delete(fields, "messages")
@@ -551,10 +566,48 @@ func cacheScope(r *http.Request, body []byte) string {
 	if auth := r.Header.Get("Authorization"); caller == "" && auth != "" {
 		caller = apiauth.Fingerprint(auth)
 	}
+	if caller == "" && h.CallerKey != nil {
+		caller = h.CallerKey(r)
+	}
 	return cache.Scope(r.URL.Path, caller, string(canonical))
 }
 
-func (h *Handler) storeInCache(scope, key string, vector []float32, response []byte, contentType string) {
+// freshIDs gives a replayed response a new id and created time, so clients
+// that key on them do not see two answers as one.
+func freshIDs(body []byte) []byte {
+	id := "chatcmpl-cache-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	created := strconv.FormatInt(time.Now().Unix(), 10)
+	lines := bytes.SplitAfter(body, []byte("\n"))
+	if !bytes.HasPrefix(body, []byte("data:")) {
+		lines = [][]byte{body} // one JSON body, maybe spread over lines
+	}
+	var out bytes.Buffer
+	for _, line := range lines {
+		data, isSSE := bytes.CutPrefix(line, []byte("data: "))
+		if !isSSE {
+			data = line
+		}
+		var obj map[string]json.RawMessage
+		trimmed := bytes.TrimSpace(data)
+		if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &obj) != nil || obj["id"] == nil {
+			out.Write(line)
+			continue
+		}
+		obj["id"], _ = json.Marshal(id)
+		if obj["created"] != nil {
+			obj["created"] = json.RawMessage(created)
+		}
+		b, _ := json.Marshal(obj)
+		if isSSE {
+			out.WriteString("data: ")
+		}
+		out.Write(b)
+		out.Write(data[len(bytes.TrimRight(data, " \r\n")):]) // keep the line ending
+	}
+	return out.Bytes()
+}
+
+func (h *Handler) storeInCache(scope string, key cache.Key, vector []float32, response []byte, contentType string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := h.Cache.Store(ctx, scope, key, vector, response, contentType); err != nil {

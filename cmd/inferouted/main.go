@@ -80,17 +80,24 @@ func main() {
 
 	if cfg.Cache.Enabled {
 		c := cache.New(cache.Config{
+			Semantic:             cfg.Cache.Mode == "semantic",
 			NuclaDBAddr:          cfg.Cache.NuclaDBAddr,
+			NuclaDBAPIKey:        cfg.Cache.NuclaDBAPIKey,
 			EmbeddingBackendAddr: cfg.Cache.EmbeddingBackendAddr,
+			EmbeddingAPIKey:      cfg.Cache.EmbeddingAPIKey,
 			EmbeddingModel:       cfg.Cache.EmbeddingModel,
-			MaxDistance:          cfg.Cache.MaxDistance,
+			MaxDistance:          *cfg.Cache.MaxDistance,
+			EncryptionKey:        cfg.Cache.EncryptionKey,
 			TenantID:             cfg.Cache.TenantID,
 			LookupTimeout:        time.Duration(cfg.Cache.LookupTimeout),
 			TTL:                  time.Duration(cfg.Cache.TTL),
 		})
 		go c.EnsureTenantLoop(ctx, time.Second)
+		if ttl := time.Duration(cfg.Cache.TTL); ttl > 0 {
+			go c.SweepLoop(ctx, min(max(ttl/2, time.Minute), time.Hour))
+		}
 		h.Cache = c
-		log.Printf("inferouted: semantic cache enabled against %s (max distance %.2f)", cfg.Cache.NuclaDBAddr, cfg.Cache.MaxDistance)
+		log.Printf("inferouted: %s cache enabled (max distance %.2f in semantic mode)", cfg.Cache.Mode, *cfg.Cache.MaxDistance)
 	}
 
 	h.StreamUsage = cfg.Usage.StreamUsage
