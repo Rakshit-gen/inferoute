@@ -106,3 +106,26 @@ func TestIdentityReachesNextHandler(t *testing.T) {
 		t.Fatalf("Identity = %q", got)
 	}
 }
+
+func TestRepeatedBadKeysAreRefused(t *testing.T) {
+	g := New([]string{"sk-1"})
+	g.ClientIP = func(r *http.Request) string { return r.RemoteAddr }
+	h := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	send := func(ip, key string) int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/x", nil)
+		req.RemoteAddr = ip
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for range maxFailures {
+		send("1.1.1.1", "guess")
+	}
+	if got := send("1.1.1.1", "sk-1"); got != http.StatusTooManyRequests {
+		t.Fatalf("after %d bad keys: status %d, want 429", maxFailures, got)
+	}
+	if got := send("2.2.2.2", "sk-1"); got != http.StatusOK {
+		t.Fatalf("another address: status %d", got)
+	}
+}

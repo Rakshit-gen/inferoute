@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	urlpath "path"
 	"regexp"
 	"strings"
 	"time"
@@ -65,12 +66,29 @@ type RateLimit struct {
 }
 
 type Cache struct {
-	Enabled              bool    `json:"enabled"`
-	NuclaDBAddr          string  `json:"nucladb_addr"`
-	EmbeddingBackendAddr string  `json:"embedding_backend_addr"`
-	EmbeddingModel       string  `json:"embedding_model"`
-	MaxDistance          float32 `json:"max_distance"`
-	TenantID             string  `json:"tenant_id"`
+	Enabled bool `json:"enabled"`
+	// Mode is "exact" (the default: only identical messages hit) or
+	// "semantic" (earlier turns may be worded differently, within
+	// MaxDistance, but the last user message must be identical).
+	Mode                 string `json:"mode"`
+	NuclaDBAddr          string `json:"nucladb_addr"`
+	NuclaDBAPIKey        string `json:"nucladb_api_key"`
+	EmbeddingBackendAddr string `json:"embedding_backend_addr"`
+	EmbeddingAPIKey      string `json:"embedding_api_key"`
+	EmbeddingModel       string `json:"embedding_model"`
+	// MaxDistance is the cosine distance a semantic match may be from the
+	// request. Unset means 0.05; 0 means identical embeddings only.
+	MaxDistance *float32 `json:"max_distance"`
+	TenantID    string   `json:"tenant_id"`
+	// EncryptionKey, if set, encrypts stored responses (AES-GCM, a key
+	// derived per scope). Prompts are never stored, only hashes of them.
+	EncryptionKey string `json:"encryption_key"`
+	// AllowWithoutAPIKeys enables the cache on a gateway with no api_keys.
+	// Entries are then scoped per client address.
+	AllowWithoutAPIKeys bool `json:"allow_without_api_keys"`
+	// AllowPlaintext permits http:// to NuclaDB and the embedder on hosts
+	// other than loopback, sending cached responses and keys unencrypted.
+	AllowPlaintext bool `json:"allow_plaintext"`
 	// LookupTimeout bounds the embed and search done before each request.
 	LookupTimeout Duration `json:"lookup_timeout"`
 	// TTL is how long an entry may be served. 0s keeps entries indefinitely.
@@ -89,6 +107,12 @@ type Usage struct {
 	// RedisAddr shares budgets across gateway instances. Empty counts per
 	// instance.
 	RedisAddr string `json:"redis_addr"`
+	// FailClosed refuses requests with 503 while RedisAddr is unreachable,
+	// instead of counting per instance until it is back.
+	FailClosed bool `json:"fail_closed"`
+	// DefaultReserveTokens is the completion tokens reserved for a request
+	// that sets no max_tokens. Defaults to 1024.
+	DefaultReserveTokens int64 `json:"default_reserve_tokens"`
 }
 
 type Config struct {
@@ -119,13 +143,29 @@ type Config struct {
 	// default) leaves the proxy open, matching inferoute's default posture.
 	// Reloaded on SIGHUP alongside backends.
 	APIKeys []string `json:"api_keys"`
+	// ProxyPaths are the request paths forwarded to backends. Anything
+	// else under /v1/ gets 404. Defaults to chat completions, completions
+	// and embeddings.
+	ProxyPaths []string `json:"proxy_paths"`
 	// MaxRequestBodyBytes rejects larger request bodies with 413.
 	MaxRequestBodyBytes int64 `json:"max_request_body_bytes"`
+	// ShutdownDrainDelay is how long /readyz fails after SIGTERM before the
+	// listener closes, so load balancers stop routing here first.
+	ShutdownDrainDelay Duration `json:"shutdown_drain_delay"`
+	// TLSCertFile and TLSKeyFile serve HTTPS directly when both are set.
+	TLSCertFile string `json:"tls_cert_file"`
+	TLSKeyFile  string `json:"tls_key_file"`
 	// ShutdownTimeout is how long running requests get to finish on SIGTERM.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
 	// MaxConcurrentRequests sheds requests beyond this many with 503. 0
 	// disables the limit.
 	MaxConcurrentRequests int `json:"max_concurrent_requests"`
+	// MaxConcurrentPerCaller caps requests in flight for one caller (API
+	// key, or client IP without keys); more get 429. 0 disables the cap.
+	MaxConcurrentPerCaller int `json:"max_concurrent_per_caller"`
+	// RedisTimeout bounds each Redis call made for rate limits and budgets.
+	// Defaults to 250ms.
+	RedisTimeout Duration `json:"redis_timeout"`
 	// UpstreamTimeout limits the wait for a backend's response headers, which
 	// for a non-streaming request means the whole generation.
 	UpstreamTimeout Duration `json:"upstream_timeout"`
@@ -147,6 +187,20 @@ func checkHTTPURL(raw string) error {
 		return errors.New("must look like http://host:port")
 	}
 	return nil
+}
+
+// secureOrLocal reports whether raw is https, or http to a loopback host.
+func secureOrLocal(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	ip, err := netip.ParseAddr(host)
+	return host == "localhost" || (err == nil && ip.IsLoopback())
 }
 
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -186,6 +240,13 @@ func (c *Config) expandSecrets() (err error) {
 	if c.Usage.RedisAddr, err = expandSecret(c.Usage.RedisAddr); err != nil {
 		return fmt.Errorf("usage.redis_addr: %w", err)
 	}
+	for field, v := range map[string]*string{
+		"nucladb_api_key": &c.Cache.NuclaDBAPIKey, "embedding_api_key": &c.Cache.EmbeddingAPIKey, "encryption_key": &c.Cache.EncryptionKey,
+	} {
+		if *v, err = expandSecret(*v); err != nil {
+			return fmt.Errorf("cache.%s: %w", field, err)
+		}
+	}
 	return nil
 }
 
@@ -199,7 +260,8 @@ func Load(path string) (*Config, error) {
 		HealthCheckInterval:   Duration(10 * time.Second),
 		HealthCheckTimeout:    Duration(2 * time.Second),
 		Cache:                 Cache{TTL: Duration(24 * time.Hour)},
-		Usage:                 Usage{BudgetWindow: Duration(24 * time.Hour)},
+		Usage:                 Usage{BudgetWindow: Duration(24 * time.Hour), DefaultReserveTokens: 1024},
+		RedisTimeout:          Duration(250 * time.Millisecond),
 		MaxRequestBodyBytes:   16 << 20,
 		MaxConcurrentRequests: 1024,
 		ShutdownTimeout:       Duration(30 * time.Second),
@@ -240,8 +302,25 @@ func Load(path string) (*Config, error) {
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
 	}
-	if cfg.MaxConcurrentRequests < 0 {
-		return nil, fmt.Errorf("config %s: max_concurrent_requests must not be negative", path)
+	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
+		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)
+	}
+	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
+		return nil, fmt.Errorf("config %s: tls_cert_file and tls_key_file must be set together", path)
+	}
+	if cfg.ShutdownDrainDelay < 0 {
+		return nil, fmt.Errorf("config %s: shutdown_drain_delay must not be negative", path)
+	}
+	if cfg.ProxyPaths == nil {
+		cfg.ProxyPaths = []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}
+	}
+	for _, p := range cfg.ProxyPaths {
+		if !strings.HasPrefix(p, "/v1/") || strings.Contains(p, "..") || strings.Contains(p, "//") || p != urlpath.Clean(p) {
+			return nil, fmt.Errorf("config %s: proxy_paths: %q must be a clean path under /v1/", path, p)
+		}
+	}
+	if cfg.RedisTimeout <= 0 {
+		return nil, fmt.Errorf("config %s: redis_timeout must be positive", path)
 	}
 	if cfg.MaxRequestBodyBytes <= 0 {
 		return nil, fmt.Errorf("config %s: max_request_body_bytes must be positive", path)
@@ -313,6 +392,9 @@ func Load(path string) (*Config, error) {
 	if cfg.Usage.BudgetTokens < 0 {
 		return nil, fmt.Errorf("config %s: usage.budget_tokens must not be negative", path)
 	}
+	if cfg.Usage.DefaultReserveTokens < 0 {
+		return nil, fmt.Errorf("config %s: usage.default_reserve_tokens must not be negative", path)
+	}
 	if cfg.Usage.BudgetWindow <= 0 {
 		return nil, fmt.Errorf("config %s: usage.budget_window must be positive", path)
 	}
@@ -327,16 +409,30 @@ func Load(path string) (*Config, error) {
 			if err := checkHTTPURL(addr); err != nil {
 				return nil, fmt.Errorf("config %s: cache.%s: %w", path, field, err)
 			}
+			if !cfg.Cache.AllowPlaintext && !secureOrLocal(addr) {
+				return nil, fmt.Errorf("config %s: cache.%s uses http:// to a remote host; use https:// or set cache.allow_plaintext", path, field)
+			}
+		}
+		if len(cfg.APIKeys) == 0 && !cfg.Cache.AllowWithoutAPIKeys {
+			return nil, fmt.Errorf("config %s: cache.enabled needs api_keys, so cached answers belong to a caller; set cache.allow_without_api_keys to scope them per client address instead", path)
+		}
+		switch cfg.Cache.Mode {
+		case "":
+			cfg.Cache.Mode = "exact"
+		case "exact", "semantic":
+		default:
+			return nil, fmt.Errorf("config %s: cache.mode must be exact or semantic", path)
+		}
+		if cfg.Cache.MaxDistance == nil {
+			d := float32(0.05)
+			cfg.Cache.MaxDistance = &d
 		}
 		// Cosine distance runs from 0 (identical) to 2 (opposite).
-		if cfg.Cache.MaxDistance < 0 || cfg.Cache.MaxDistance > 2 {
+		if *cfg.Cache.MaxDistance < 0 || *cfg.Cache.MaxDistance > 2 {
 			return nil, fmt.Errorf("config %s: cache.max_distance must be between 0 and 2", path)
 		}
 		if cfg.Cache.TTL < 0 || cfg.Cache.LookupTimeout < 0 {
 			return nil, fmt.Errorf("config %s: cache.ttl and cache.lookup_timeout must not be negative", path)
-		}
-		if cfg.Cache.MaxDistance == 0 {
-			cfg.Cache.MaxDistance = 0.05
 		}
 		if cfg.Cache.TenantID == "" {
 			cfg.Cache.TenantID = "inferoute-cache"

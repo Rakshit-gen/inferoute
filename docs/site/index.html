@@ -145,7 +145,7 @@
       <a href="#cli">CLI</a>
       <a href="#configuration">Configuration</a>
       <a href="#endpoints">Endpoints</a>
-      <a href="#cache-notes">Semantic cache notes</a>
+      <a href="#cache-notes">Cache notes</a>
       <a href="#benchmarks">Benchmarks</a>
       <a href="#deploy">Deploying it</a>
     </nav>
@@ -162,8 +162,8 @@
         client at inferoute the same way you'd point it at OpenAI, and it
         load-balances requests across whichever LLM backends you give it
         (several Ollama or vLLM instances, or a hosted provider like Groq)
-        by round-robin, least-pending, weighted, or prefix-affinity strategy, fails over on
-        error, streams responses through unbuffered, and optionally caches
+        by round-robin, least-pending, weighted, or prefix-affinity strategy, retries
+        on another backend when one could not take the request, streams responses through unbuffered, and optionally caches
         repeat requests so they never hit a backend twice.
       </p>
 
@@ -272,7 +272,7 @@ $ inferouted -h                            <span class="dim"># prints usage and 
       <table>
         <tr><th>Field</th><th>What it does</th></tr>
         <tr><td><code>listen_addr</code></td><td>Where inferoute itself listens, e.g. <code>:8081</code>.</td></tr>
-        <tr><td><code>health_check_path</code>, <code>health_check_interval</code></td><td>Path to <code>GET</code> on each backend to check it's alive, and how often.</td></tr>
+        <tr><td><code>health_check_path</code>, <code>health_check_interval</code></td><td>Path to <code>GET</code> on each backend to check it's alive, and how often. Only a <code>2xx</code> counts as healthy; use <code>/health</code> for vLLM and SGLang.</td></tr>
         <tr><td><code>backends[].name</code>, <code>.url</code>, <code>.models</code></td><td>Servers to route to. <code>models</code> is the list of model names that backend serves; two backends listing the same model get load-balanced between.</td></tr>
         <tr><td><code>backends[].path_prefix</code></td><td>Prepended to the client's request path, for backends that mount their API under a path (Groq's OpenAI-compatible endpoint lives under <code>/openai</code>).</td></tr>
         <tr><td><code>backends[].api_key</code></td><td>Sent as that backend's <code>Authorization: Bearer</code> header, overriding whatever the client sent, for gatewaying a hosted provider behind a key callers shouldn't need to know.</td></tr>
@@ -280,13 +280,22 @@ $ inferouted -h                            <span class="dim"># prints usage and 
         <tr><td><code>load_balancing</code></td><td>How to pick a backend among the healthy ones for a model: <code>round_robin</code> (default), <code>least_pending</code> (fewest in-flight requests), <code>weighted</code> (random, biased by <code>weight</code>), or <code>prefix_affinity</code> (send a chat request to the backend that already served the longest part of its conversation, so its prefix cache is reused, unless that backend has more than 1.25x the average in-flight requests).</td></tr>
         <tr><td><code>rate_limit.enabled</code>, <code>.requests_per_second</code>, <code>.burst</code></td><td>Per-API-key token bucket (<code>Authorization: Bearer &lt;key&gt;</code>, falling back to remote IP). Off by default.</td></tr>
         <tr><td><code>rate_limit.redis_addr</code></td><td>Leave empty for a per-instance limiter. Set to share limit state across a fleet of inferoute instances via Redis.</td></tr>
-        <tr><td><code>cache.enabled</code>, <code>.nucladb_addr</code></td><td>Semantic response caching, backed by a running <a href="https://github.com/Rakshit-gen/NuclaDB">NuclaDB</a> instance. Off by default.</td></tr>
-        <tr><td><code>cache.embedding_backend_addr</code>, <code>.embedding_model</code></td><td>Ollama-compatible server and model used to embed prompts for cache lookups.</td></tr>
-        <tr><td><code>cache.max_distance</code></td><td>How close a cached prompt has to be to count as a hit: see <a href="#cache-notes">Semantic cache notes</a>, the naming is easy to get backwards.</td></tr>
+        <tr><td><code>cache.enabled</code>, <code>.nucladb_addr</code>, <code>.nucladb_api_key</code></td><td>Response caching, backed by a running <a href="https://github.com/Rakshit-gen/NuclaDB">NuclaDB</a> instance. Off by default. Needs <code>api_keys</code> (or <code>cache.allow_without_api_keys</code>, which scopes entries per client address). Plain <code>http://</code> is refused except on loopback unless <code>cache.allow_plaintext</code> is set.</td></tr>
+        <tr><td><code>cache.mode</code></td><td><code>exact</code> (default): only an identical conversation hits. <code>semantic</code>: earlier turns may differ within <code>max_distance</code>, the last user message may not.</td></tr>
+        <tr><td><code>cache.embedding_backend_addr</code>, <code>.embedding_model</code>, <code>.embedding_api_key</code></td><td>Ollama-compatible server and model used to embed prompts. Exact mode only embeds when storing.</td></tr>
+        <tr><td><code>cache.max_distance</code></td><td>Semantic mode: how close a cached prompt has to be to count as a hit. Unset means <code>0.05</code>. See <a href="#cache-notes">Cache notes</a>, the naming is easy to get backwards.</td></tr>
+        <tr><td><code>cache.ttl</code>, <code>.encryption_key</code></td><td>How long an entry may be served (default <code>24h</code>), and an optional key that seals stored responses with AES-GCM per caller. Prompts are never stored, only hashes.</td></tr>
         <tr><td><code>cache.tenant_id</code></td><td>NuclaDB tenant inferoute's cache vectors are stored under.</td></tr>
         <tr><td><code>model_aliases</code></td><td>Maps a requested model name to one your backends actually serve, e.g. <code>{"gpt-4": "llama3"}</code>.</td></tr>
         <tr><td><code>usage.budget_tokens</code>, <code>.budget_window</code></td><td>Tokens (prompt + completion, as reported by the backend) each caller may use per window (default <code>24h</code>). <code>0</code>, the default, means no budget. Over it, requests get <code>429 token_budget_exceeded</code> until the window resets.</td></tr>
-        <tr><td><code>usage.redis_addr</code></td><td>Share budgets across instances through Redis. Empty counts per instance.</td></tr>
+        <tr><td><code>usage.redis_addr</code></td><td>Share budgets across instances through Redis. Empty counts per instance. During a Redis outage each instance counts locally and writes it back on recovery.</td></tr>
+        <tr><td><code>usage.fail_closed</code></td><td>Answer <code>503 token_budget_unavailable</code> while Redis is down instead of counting locally. Off by default.</td></tr>
+        <tr><td><code>usage.default_reserve_tokens</code></td><td>Completion tokens reserved for a request without <code>max_tokens</code>. Default 1024.</td></tr>
+        <tr><td><code>redis_timeout</code></td><td>Limit on each Redis call for rate limits and budgets. Default <code>250ms</code>.</td></tr>
+        <tr><td><code>proxy_paths</code></td><td>Paths forwarded to backends. Default <code>/v1/chat/completions</code>, <code>/v1/completions</code>, <code>/v1/embeddings</code>; anything else under <code>/v1/</code> gets 404.</td></tr>
+        <tr><td><code>max_concurrent_per_caller</code></td><td>In-flight requests one caller may have; more get 429. <code>0</code> (default) means no cap.</td></tr>
+        <tr><td><code>shutdown_drain_delay</code></td><td>How long <code>/readyz</code> answers 503 after <code>SIGTERM</code> before the listener closes. Default <code>0s</code>.</td></tr>
+        <tr><td><code>tls_cert_file</code>, <code>tls_key_file</code></td><td>Serve HTTPS directly from these PEM files. Both or neither.</td></tr>
         <tr><td><code>usage.stream_usage</code></td><td>Ask streaming backends to report usage (<code>stream_options.include_usage</code>) so streams are metered. Always on while a budget is set; clients then receive one final chunk with empty <code>choices</code>.</td></tr>
       </table>
     </section>
@@ -296,22 +305,24 @@ $ inferouted -h                            <span class="dim"># prints usage and 
       <p>Everything inferoute itself serves, beyond the proxied <code>/v1/*</code> routes. When <code>api_keys</code> is set, <code>/v1/*</code> and <code>/metrics</code> require a key:</p>
       <table>
         <tr><th>Route</th><th>What it does</th></tr>
-        <tr><td><code>POST /v1/*</code></td><td>Proxied to a backend: same path the client used, plus <code>path_prefix</code> if set. This is the actual gateway traffic.</td></tr>
+        <tr><td><code>POST /v1/chat/completions</code>, <code>/v1/completions</code>, <code>/v1/embeddings</code></td><td>Proxied to a backend (the list is <code>proxy_paths</code>): same path the client used, plus <code>path_prefix</code> if set. This is the actual gateway traffic.</td></tr>
         <tr><td><code>GET /v1/models</code></td><td>OpenAI-compatible model list: every model a backend serves plus every alias. SDKs call this to populate model pickers.</td></tr>
         <tr><td><code>GET /v1/backends</code></td><td>JSON snapshot of every backend's name, URL, models, and current health.</td></tr>
         <tr><td><code>GET /v1/config</code></td><td>Active model aliases, health-check interval, and whether rate limiting, caching, token budgets, and API-key auth are on.</td></tr>
         <tr><td><code>GET /v1/usage</code></td><td>The caller's token budget: <code>budget_tokens</code>, <code>used_tokens</code>, <code>remaining</code>, <code>resets_at</code>. 404 when no budget is configured.</td></tr>
         <tr><td><code>GET /healthz</code></td><td>Liveness probe: always 200 once the process is up.</td></tr>
-        <tr><td><code>GET /readyz</code></td><td>Readiness probe: 503 while no backend can take traffic.</td></tr>
-        <tr><td><code>GET /metrics</code></td><td>Prometheus: request counts, latency, backend health and in-flight requests, failovers, rejections, tokens used per model, backend and caller, cache lookups and writes.</td></tr>
+        <tr><td><code>GET /readyz</code></td><td>Readiness probe: 503 while no backend can take traffic, or while draining after <code>SIGTERM</code>.</td></tr>
+        <tr><td><code>GET /metrics</code></td><td>Prometheus: request counts, latency, backend health and in-flight requests, failovers, rejections, tokens used per model, backend and caller, responses charged an estimate (<code>inferoute_unmetered_responses_total{reason}</code>), Redis outages (<code>inferoute_redis_fallback</code>), cache lookups and writes.</td></tr>
         <tr><td><code>GET /docs</code></td><td>This page, served straight from the running binary.</td></tr>
       </table>
     </section>
 
     <section id="cache-notes">
-      <h2>Semantic cache notes</h2>
+      <h2>Cache notes</h2>
       <p>
-        Two things that will silently misbehave if you get them wrong,
+        The cache is exact by default: a stored answer is only served for an
+        identical conversation from the same caller, and requests that offer
+        tools are never cached. In <code>semantic</code> mode two more things that will silently misbehave if you get them wrong,
         found by actually running inferoute against a live NuclaDB instance
         rather than trusting the API docs:
       </p>
@@ -333,7 +344,8 @@ $ inferouted -h                            <span class="dim"># prints usage and 
       </div>
       <p style="margin-top:16px">
         Streaming responses are cached too, not just JSON ones: a cached
-        SSE stream is replayed as the exact bytes originally captured,
+        SSE stream is replayed with its framing intact and a fresh
+        <code>id</code> and <code>created</code>,
         confirmed via the <code>X-Inferoute-Cache: hit</code> response
         header on a hit.
       </p>

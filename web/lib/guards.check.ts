@@ -1,7 +1,9 @@
 // Self-check for the request guards. Run: npm run check
 import assert from 'node:assert/strict'
 import { isSameOrigin } from './same-origin'
-import { assertPublicGateway, gatewayUrl, isPrivateAddress, readLimited, textField, ValidationError } from './guards'
+import http from 'node:http'
+import { assertPublicGateway, gatewayRequest, gatewayUrl, isPrivateAddress, readLimited, textField, ValidationError } from './guards'
+import { open, seal } from './secret-box'
 
 for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
   assert.ok(isPrivateAddress(ip), ip)
@@ -36,6 +38,24 @@ async function main() {
   const body = () => new Response('héllo').body
   assert.equal(await readLimited(body(), 6, 'big', 413), 'héllo')
   await assert.rejects(readLimited(body(), 5, 'big', 413), (e: ValidationError) => e.status === 413)
+
+  // The socket itself refuses a host that resolves to a private address, so
+  // DNS that answers differently on a second lookup cannot get past it.
+  const server = http.createServer((_req, res) => res.writeHead(302, { location: 'http://169.254.169.254/' }).end())
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const port = (server.address() as { port: number }).port
+  await assert.rejects(gatewayRequest(`http://localhost:${port}/`, {}, false), ValidationError)
+  await assert.rejects(gatewayRequest(`http://127.0.0.1:${port}/`, {}, false), ValidationError)
+  const res = await gatewayRequest(`http://localhost:${port}/`, {}, true)
+  assert.equal(res.status, 302) // returned, not followed
+  server.close()
+
+  const secret = 'x'.repeat(32)
+  const sealed = seal(secret, 'gw-key', 'user:a/c1')
+  assert.ok(!sealed.includes('gw-key'))
+  assert.equal(open(secret, sealed, 'user:a/c1'), 'gw-key')
+  assert.throws(() => open(secret, sealed, 'user:b/c1')) // another tenant
+  assert.throws(() => open('y'.repeat(32), sealed, 'user:a/c1')) // wrong secret
   console.log('guards.check: OK')
 }
 main()

@@ -9,8 +9,11 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Rakshit-gen/inferoute/internal/apierr"
 	"github.com/Rakshit-gen/inferoute/internal/metrics"
@@ -20,7 +23,26 @@ import (
 // key set can be swapped at runtime (SIGHUP reload).
 type Gate struct {
 	keys atomic.Pointer[[][sha256.Size]byte]
+	// ClientIP, if set, identifies clients so repeated bad keys from one
+	// address are refused with 429 for a while.
+	ClientIP func(*http.Request) string
+
+	mu       sync.Mutex
+	failures map[string]*failureCount
 }
+
+type failureCount struct {
+	n     int
+	reset time.Time
+}
+
+// After maxFailures bad keys from one address within failureWindow, that
+// address gets 429 until the window ends.
+const (
+	maxFailures   = 20
+	failureWindow = time.Minute
+	maxTracked    = 100_000 // addresses tracked before the table is reset
+)
 
 func New(keys []string) *Gate {
 	g := &Gate{}
@@ -88,7 +110,20 @@ func WithIdentity(ctx context.Context, id string) context.Context {
 func (g *Gate) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearer(r)
+		var ip string
+		if g.ClientIP != nil && g.Required() {
+			ip = g.ClientIP(r)
+			if g.blocked(ip) {
+				metrics.Rejected.WithLabelValues("auth_failures").Inc()
+				w.Header().Set("Retry-After", strconv.Itoa(int(failureWindow.Seconds())))
+				apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_auth_failures", "too many invalid API keys from this address")
+				return
+			}
+		}
 		if !g.Allowed(token) {
+			if ip != "" {
+				g.fail(ip)
+			}
 			metrics.Rejected.WithLabelValues("unauthorized").Inc()
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			apierr.Write(w, http.StatusUnauthorized, apierr.Authentication, "invalid_api_key", "a valid API key is required")
@@ -101,6 +136,31 @@ func (g *Gate) Middleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+func (g *Gate) blocked(ip string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	f := g.failures[ip]
+	return f != nil && f.n >= maxFailures && time.Now().Before(f.reset)
+}
+
+func (g *Gate) fail(ip string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if g.failures == nil || len(g.failures) >= maxTracked {
+		g.failures = map[string]*failureCount{}
+	}
+	f := g.failures[ip]
+	if f == nil || now.After(f.reset) {
+		f = &failureCount{reset: now.Add(failureWindow)}
+		g.failures[ip] = f
+	}
+	f.n++
+}
+
+// Bearer returns the request's bearer token, or "".
+func Bearer(r *http.Request) string { return bearer(r) }
 
 func bearer(r *http.Request) string {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")

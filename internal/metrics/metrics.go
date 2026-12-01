@@ -44,9 +44,13 @@ var (
 
 	Unmetered = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "inferoute_unmetered_responses_total",
-		Help: "Successful backend responses that reported no token usage.",
-	}, []string{"model"})
+		Help: "Responses charged against budgets by estimate because no usage was reported: reason is no_usage (the backend sent none), truncated (the stream was cut off, including by the client) or timeout.",
+	}, []string{"model", "reason"})
 
+	RedisFallback = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "inferoute_redis_fallback",
+		Help: "1 while a Redis-backed component (rate_limit or usage) cannot reach Redis and is limiting per instance or failing closed.",
+	}, []string{"component"})
 	CacheLookups = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "inferoute_cache_lookups_total",
 		Help: "Semantic cache lookups by outcome: hit, miss, error, or skipped.",

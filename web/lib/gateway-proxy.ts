@@ -1,7 +1,7 @@
 import 'server-only'
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
-import { assertPublicGateway, readLimited, ValidationError } from './guards'
+import { gatewayRequest, readLimited, ValidationError, type GatewayInit } from './guards'
 import { activeConnection, authFor, AuthError, type Connection } from './tenant-store'
 
 export const MAX_GATEWAY_RESPONSE = 8 << 20
@@ -36,15 +36,12 @@ export async function withGateway(
   }
 }
 
-/** The only way this app calls a gateway: checks the target every time. */
-export async function gatewayFetch(conn: Connection, path: string, init: RequestInit = {}): Promise<Response> {
-  await assertPublicGateway(conn.url)
-  return fetch(`${conn.url}${path}`, {
-    ...init,
-    headers: { ...(init.headers as Record<string, string> | undefined), ...authFor(conn) },
-    cache: 'no-store',
-    redirect: 'error', // a redirect could point past the address check
-  })
+/**
+ * The only way this app calls a gateway. gatewayRequest checks the address
+ * the socket connects to and never follows a redirect.
+ */
+export function gatewayFetch(conn: Connection, path: string, init: GatewayInit = {}): Promise<Response> {
+  return gatewayRequest(`${conn.url}${path}`, { ...init, headers: { ...init.headers, ...authFor(conn) } })
 }
 
 /** Proxies a GET to the connection's gateway, passing the body + status through. */

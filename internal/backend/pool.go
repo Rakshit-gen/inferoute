@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -44,6 +45,13 @@ type Backend struct {
 	// MaxConcurrent caps in-flight requests; 0 means no cap.
 	MaxConcurrent int
 
+	*state
+}
+
+// state is what a backend has learned at runtime. A reload that keeps a
+// backend's name and URL keeps its state, so a sick backend is not trusted
+// again, and in-flight counts and prefix memory survive.
+type state struct {
 	healthy  atomic.Bool
 	inflight atomic.Int64 // requests currently being proxied (least_pending)
 	checking atomic.Bool  // a health check for this backend is in flight
@@ -54,6 +62,21 @@ type Backend struct {
 	ejectedUntil atomic.Int64 // unix nanos; no traffic before this time
 
 	prefixes prefixMemory // prefix_affinity: what this backend was recently sent
+}
+
+// Inherit gives each backend in p the runtime state of the backend in old
+// with the same name and URL. Call it before p takes traffic.
+func (p *Pool) Inherit(old *Pool) {
+	if old == nil {
+		return
+	}
+	for _, b := range p.all {
+		for _, o := range old.all {
+			if o.Name == b.Name && o.URL.String() == b.URL.String() {
+				b.state = o.state
+			}
+		}
+	}
 }
 
 // ejectCooldown is how long a backend receives no traffic after failing.
@@ -74,6 +97,7 @@ type Pool struct {
 	byModel  map[string][]*Backend
 	counters map[string]*atomic.Uint64
 	strategy string
+	ejectMu  sync.Mutex // serializes ejections for failed requests
 }
 
 // NewPool builds a pool from specs. strategy is one of RoundRobin (the
@@ -102,7 +126,7 @@ func NewPool(specs []config.Backend, strategy ...string) (*Pool, error) {
 		}
 		b, ok := seen[s.Name]
 		if !ok {
-			b = &Backend{Name: s.Name, URL: u, PathPrefix: s.PathPrefix, APIKey: s.APIKey, Weight: s.Weight, MaxConcurrent: s.MaxConcurrent}
+			b = &Backend{Name: s.Name, URL: u, PathPrefix: s.PathPrefix, APIKey: s.APIKey, Weight: s.Weight, MaxConcurrent: s.MaxConcurrent, state: &state{}}
 			b.healthy.Store(true) // assume healthy until the first check
 			seen[s.Name] = b
 			p.all = append(p.all, b)
@@ -129,15 +153,16 @@ func (p *Pool) Strategy() string { return p.strategy }
 // returns an error if no backend serves the model or all of them are
 // currently unhealthy. Backends in exclude are not considered.
 func (p *Pool) Next(model string, exclude ...*Backend) (*Backend, func(), error) {
-	return p.NextFor(model, nil, exclude...)
+	return p.NextFor(model, nil, 0, exclude...)
 }
 
 // NextFor is Next for a chat request whose message prefixes hash to
-// prefixes, where prefixes[i] covers messages 0..i. Under PrefixAffinity the
+// prefixes, where prefixes[i] covers messages 0..i, and prefixes[anchor]
+// covers the conversation's opening (through its first user message). Under PrefixAffinity the
 // request goes to the backend that most recently served its longest prefix,
 // while that backend is healthy and not overloaded. Without prefixes it falls
 // back to LeastPending. Other strategies ignore prefixes.
-func (p *Pool) NextFor(model string, prefixes []uint64, exclude ...*Backend) (*Backend, func(), error) {
+func (p *Pool) NextFor(model string, prefixes []uint64, anchor int, exclude ...*Backend) (*Backend, func(), error) {
 	candidates := p.byModel[model]
 	if len(candidates) == 0 {
 		return nil, nil, fmt.Errorf("%w: %q", ErrUnknownModel, model)
@@ -157,7 +182,7 @@ func (p *Pool) NextFor(model string, prefixes []uint64, exclude ...*Backend) (*B
 			b = pickWeighted(candidates)
 		case PrefixAffinity:
 			if len(prefixes) > 0 {
-				b = pickByPrefix(candidates, prefixes)
+				b = pickByPrefix(candidates, prefixes, anchor)
 			}
 			if b == nil { // no prefixes, or loads moved mid-pick
 				b = pickLeastPending(candidates, p.counters[model].Add(1))
@@ -199,17 +224,19 @@ func (p *Pool) pickRoundRobin(model string, candidates []*Backend) *Backend {
 	return nil
 }
 
-// pickLeastPending scans from a rotating start so ties are shared evenly.
+// pickLeastPending picks the backend with the fewest requests in flight per
+// unit of weight, scanning from a rotating start so ties are shared evenly.
 func pickLeastPending(candidates []*Backend, start uint64) *Backend {
 	var best *Backend
-	var bestN int64
+	var bestN, bestW int64
 	for i := range candidates {
 		b := candidates[(start+uint64(i))%uint64(len(candidates))]
 		if !b.Healthy() {
 			continue
 		}
-		if n := b.inflight.Load(); best == nil || n < bestN {
-			best, bestN = b, n
+		n, w := b.inflight.Load(), int64(weightOf(b))
+		if best == nil || n*bestW < bestN*w { // n/w < bestN/bestW
+			best, bestN, bestW = b, n, w
 		}
 	}
 	return best
@@ -246,10 +273,11 @@ const affinityLoadFactor = 1.25
 
 // pickByPrefix picks, among healthy backends under the load bound, the one
 // that was most recently sent the longest prefix of this request, as a
-// stand-in for whose KV cache already holds it. Ties go to the backend with
-// fewer requests in flight, then to a rendezvous hash of the whole request,
-// so a fresh conversation lands somewhere deterministic.
-func pickByPrefix(candidates []*Backend, prefixes []uint64) *Backend {
+// stand-in for whose KV cache already holds it. Ties go to a rendezvous hash
+// of the conversation's opening, prefixes[anchor], so every turn of a
+// conversation, and every gateway instance, prefers the same backend even
+// with no memory of it, as after a restart.
+func pickByPrefix(candidates []*Backend, prefixes []uint64, anchor int) *Backend {
 	var total int64
 	healthy := 0
 	for _, b := range candidates {
@@ -261,22 +289,46 @@ func pickByPrefix(candidates []*Backend, prefixes []uint64) *Backend {
 	if healthy == 0 {
 		return nil
 	}
-	limit := int64(math.Ceil(affinityLoadFactor * float64(total+1) / float64(healthy)))
-	whole := prefixes[len(prefixes)-1]
-	var best *Backend
-	var bestDepth int
-	var bestLoad int64
-	var bestScore uint64
+	limit := max(int64(math.Ceil(affinityLoadFactor*float64(total+1)/float64(healthy))), 2)
+	opening := prefixes[min(max(anchor, 0), len(prefixes)-1)]
+	type option struct {
+		b     *Backend
+		depth int
+		load  int64
+	}
+	var opts []option
+	bestDepth, minLoad := -1, int64(math.MaxInt64)
 	for _, b := range candidates {
 		load := b.inflight.Load()
 		if !b.Healthy() || load+1 > limit {
 			continue
 		}
 		depth := b.prefixes.depth(prefixes)
-		score := mix64(whole ^ hashString(b.Name))
-		if best == nil || depth > bestDepth ||
-			depth == bestDepth && (load < bestLoad || load == bestLoad && score > bestScore) {
-			best, bestDepth, bestLoad, bestScore = b, depth, load, score
+		if depth <= anchor {
+			// Only the shared preamble (a system prompt) matched. That says
+			// nothing about this conversation, and letting it count would
+			// pull new conversations to whichever backend saw it first.
+			depth = 0
+		}
+		o := option{b, depth, load}
+		opts = append(opts, o)
+		if o.depth > bestDepth {
+			bestDepth, minLoad = o.depth, o.load
+		} else if o.depth == bestDepth {
+			minLoad = min(minLoad, o.load)
+		}
+	}
+	// Among the deepest matches, any within one request of the least busy
+	// may win, and the hash picks which. Replicas under even load agree, and
+	// conversations that all open the same way still spread.
+	var best *Backend
+	var bestScore uint64
+	for _, o := range opts {
+		if o.depth != bestDepth || o.load > minLoad+1 {
+			continue
+		}
+		if score := mix64(opening ^ hashString(o.b.Name)); best == nil || score > bestScore {
+			best, bestScore = o.b, score
 		}
 	}
 	return best
@@ -395,12 +447,43 @@ func (b *Backend) recordProbe(ok bool) {
 // failureThreshold is how many consecutive failed requests eject a backend.
 const failureThreshold = 3
 
-// ReportFailure records a failed request and ejects b at failureThreshold.
+// ReportFailure records a failed request and ejects b at failureThreshold,
+// unless that would take out more than a third of the pool or the last
+// healthy backend for one of b's models. Failed requests can be caused by
+// the request rather than the backend, so they must never be able to empty
+// the pool; only connection failures (MarkUnhealthy) and health checks can.
 func (p *Pool) ReportFailure(b *Backend) {
-	if b.failures.Add(1) >= failureThreshold {
-		b.failures.Store(0)
+	if b.failures.Add(1) < failureThreshold {
+		return
+	}
+	b.failures.Store(0)
+	p.ejectMu.Lock()
+	defer p.ejectMu.Unlock()
+	if p.mayEject(b) {
 		p.MarkUnhealthy(b)
 	}
+}
+
+// mayEject reports whether b can be ejected for failing requests.
+func (p *Pool) mayEject(b *Backend) bool {
+	if !b.Healthy() {
+		return false
+	}
+	ejected := 0
+	for _, o := range p.all {
+		if o != b && !o.Healthy() {
+			ejected++
+		}
+	}
+	if ejected+1 > max(1, len(p.all)/3) {
+		return false
+	}
+	for _, m := range b.Models {
+		if !slices.ContainsFunc(p.byModel[m], func(o *Backend) bool { return o != b && o.Healthy() }) {
+			return false
+		}
+	}
+	return true
 }
 
 // ReportSuccess clears b's consecutive-failure count.
@@ -472,7 +555,13 @@ func (p *Pool) check(ctx context.Context, b *Backend, path string) {
 	}
 	defer resp.Body.Close()
 	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
-	b.recordProbe(resp.StatusCode < 500)
+	// Only a 2xx means the backend can serve: a 401 is a wrong api_key and a
+	// 404 a wrong health_check_path, and both would fail every request.
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if !ok && !b.probed.Load() {
+		log.Printf("inferoute: backend %s answered its health check with %d; it stays down until it answers 2xx", b.Name, resp.StatusCode)
+	}
+	b.recordProbe(ok)
 }
 
 // CheckAll probes every backend in parallel and returns once all finish, so

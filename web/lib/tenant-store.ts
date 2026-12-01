@@ -2,6 +2,7 @@ import 'server-only'
 import { randomUUID } from 'crypto'
 import { auth, clerkClient } from '@clerk/nextjs/server'
 import { assertPublicGateway, gatewayUrl, textField, ValidationError } from './guards'
+import { open, seal } from './secret-box'
 
 export interface Connection {
   id: string
@@ -12,6 +13,14 @@ export interface Connection {
 
 export interface TenantData {
   connections: Connection[]
+  activeConnectionId?: string | null
+}
+
+// What Clerk holds. apiKeyEnc is the sealed key; apiKey is the plaintext
+// form older versions wrote, rewritten sealed on the next save.
+type StoredConnection = Omit<Connection, 'apiKey'> & { apiKey?: string; apiKeyEnc?: string }
+interface StoredTenant {
+  connections?: StoredConnection[]
   activeConnectionId?: string | null
 }
 
@@ -36,29 +45,73 @@ async function tenantRef(): Promise<{ userId: string; orgId?: string }> {
   return { userId, orgId: orgId ?? undefined }
 }
 
-const empty: TenantData = { connections: [] }
+/**
+ * CONNECTION_KEY_SECRET encrypts stored gateway keys. Production refuses to
+ * store a key without it; development falls back to plaintext.
+ */
+function keySecret(): string | undefined {
+  const secret = process.env.CONNECTION_KEY_SECRET
+  if (secret && secret.length < 32) throw new Error('CONNECTION_KEY_SECRET must be at least 32 characters')
+  if (!secret && process.env.NODE_ENV === 'production') {
+    throw new Error('CONNECTION_KEY_SECRET is not set, so gateway keys cannot be stored or read')
+  }
+  return secret || undefined
+}
+
+const tenantId = (r: { userId: string; orgId?: string }) => (r.orgId ? `org:${r.orgId}` : `user:${r.userId}`)
+
+function decode(stored: StoredTenant, tenant: string): TenantData {
+  const connections = (stored.connections ?? []).map(({ apiKeyEnc, apiKey, ...c }): Connection => {
+    if (apiKeyEnc) {
+      const secret = keySecret()
+      if (!secret) throw new Error('a stored gateway key is encrypted but CONNECTION_KEY_SECRET is not set')
+      return { ...c, apiKey: open(secret, apiKeyEnc, `${tenant}/${c.id}`) }
+    }
+    return { ...c, apiKey }
+  })
+  return { connections, activeConnectionId: stored.activeConnectionId }
+}
+
+function encode(data: TenantData, tenant: string): StoredTenant {
+  const secret = keySecret()
+  const connections = data.connections.map(({ apiKey, ...c }): StoredConnection => {
+    if (!apiKey) return c
+    return secret ? { ...c, apiKeyEnc: seal(secret, apiKey, `${tenant}/${c.id}`) } : { ...c, apiKey }
+  })
+  return { connections, activeConnectionId: data.activeConnectionId ?? null }
+}
 
 export async function loadTenant(): Promise<TenantData> {
-  const { userId, orgId } = await tenantRef()
+  const ref = await tenantRef()
   const client = await clerkClient()
-  const md = orgId
-    ? (await client.organizations.getOrganization({ organizationId: orgId })).privateMetadata
-    : (await client.users.getUser(userId)).privateMetadata
-  const raw = (md?.inferoute as TenantData | undefined) ?? empty
-  return { connections: raw.connections ?? [], activeConnectionId: raw.activeConnectionId }
+  const md = ref.orgId
+    ? (await client.organizations.getOrganization({ organizationId: ref.orgId })).privateMetadata
+    : (await client.users.getUser(ref.userId)).privateMetadata
+  const stored = (md?.inferoute as StoredTenant | undefined) ?? {}
+  const data = decode(stored, tenantId(ref))
+  // Seal keys an older version stored in plaintext. Org members who are not
+  // admins cannot write, so for them this waits for an admin's next visit.
+  if (process.env.CONNECTION_KEY_SECRET && stored.connections?.some((c) => c.apiKey)) {
+    await saveTenant(data).catch((e) => {
+      if (!(e instanceof ValidationError)) console.error('could not seal stored gateway keys:', e)
+    })
+  }
+  return data
 }
 
 async function saveTenant(data: TenantData): Promise<void> {
-  if (Buffer.byteLength(JSON.stringify(data)) > MAX_STORED_BYTES) {
+  const ref = await tenantRef()
+  const { userId, orgId } = ref
+  const inferoute = encode(data, tenantId(ref))
+  if (Buffer.byteLength(JSON.stringify(inferoute)) > MAX_STORED_BYTES) {
     throw new ValidationError('connections are too large to store; remove one or shorten its fields')
   }
-  const { userId, orgId } = await tenantRef()
   if (orgId && !(await auth()).has({ role: 'org:admin' })) {
     throw new ValidationError('only organization admins can change connections', 403)
   }
   const client = await clerkClient()
-  // Clerk deep-merges metadata: only an explicit null removes the old value.
-  const inferoute = { ...data, activeConnectionId: data.activeConnectionId ?? null }
+  // Clerk deep-merges objects but replaces arrays, so connections is
+  // rewritten whole; encode() sends activeConnectionId as an explicit null.
   if (orgId) {
     await client.organizations.updateOrganizationMetadata(orgId, { privateMetadata: { inferoute } })
   } else {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,6 +243,16 @@ func TestServeHTTPCachesStreamingResponse(t *testing.T) {
 		stored[body.ID] = body.Metadata
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
+	})
+	fakeNuclaDB.HandleFunc("GET /v1/vectors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		md, ok := stored[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"vector": map[string]any{"metadata": md}})
 	})
 	fakeNuclaDB.HandleFunc("POST /v1/search", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -517,18 +528,83 @@ func TestNotImplementedIsNotRetried(t *testing.T) {
 	}
 }
 
-func TestSlowHeadersFailOver(t *testing.T) {
-	a := upstream(t, func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body) // lets the server notice the disconnect
+// countingUpstream counts the requests it receives and handles them with fn.
+func countingUpstream(t *testing.T, n *atomic.Int32, fn http.HandlerFunc) string {
+	return upstream(t, func(w http.ResponseWriter, r *http.Request) { n.Add(1); fn(w, r) })
+}
+
+// A generation slower than upstream_timeout is the request's doing, not the
+// backend's: it must not be retried (paying for it again) or eject anything.
+func TestSlowGenerationIsNotRetriedOrEjected(t *testing.T) {
+	var calls atomic.Int32
+	slow := func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
-	})
-	b := upstream(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") })
-	h := New(testPool(t, config.Backend{Name: "a", URL: a, Models: []string{"m"}}, config.Backend{Name: "b", URL: b, Models: []string{"m"}}))
+	}
+	pool := testPool(t,
+		config.Backend{Name: "a", URL: countingUpstream(t, &calls, slow), Models: []string{"m"}},
+		config.Backend{Name: "b", URL: countingUpstream(t, &calls, slow), Models: []string{"m"}},
+		config.Backend{Name: "c", URL: countingUpstream(t, &calls, slow), Models: []string{"m"}})
+	h := New(pool)
 	h.UpstreamTimeout = 50 * time.Millisecond
-	for i := 0; i < 2; i++ {
-		if rec := post(h, modelBody); rec.Code != 200 {
-			t.Fatalf("status = %d", rec.Code)
+	if rec := post(h, modelBody); rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, want 504", rec.Code)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d generations started, want 1", n)
+	}
+	for _, s := range pool.Snapshot() {
+		if !s.Healthy {
+			t.Fatalf("backend %s ejected by a slow request", s.Name)
 		}
+	}
+}
+
+// A 500 means the engine ran the request; retrying it elsewhere pays twice,
+// and a request that always fails must not be able to eject the fleet.
+func TestServerErrorIsRelayedNotRetried(t *testing.T) {
+	var calls atomic.Int32
+	fail := func(w http.ResponseWriter, r *http.Request) { http.Error(w, `{"error":"boom"}`, 500) }
+	pool := testPool(t,
+		config.Backend{Name: "a", URL: countingUpstream(t, &calls, fail), Models: []string{"m"}},
+		config.Backend{Name: "b", URL: countingUpstream(t, &calls, fail), Models: []string{"m"}},
+		config.Backend{Name: "c", URL: countingUpstream(t, &calls, fail), Models: []string{"m"}})
+	h := New(pool)
+	for i := 0; i < 100; i++ {
+		if rec := post(h, modelBody); rec.Code != 500 {
+			t.Fatalf("status = %d, want the backend's 500", rec.Code)
+		}
+	}
+	if n := calls.Load(); n != 100 {
+		t.Fatalf("%d backend calls for 100 requests, want 100", n)
+	}
+	healthy := 0
+	for _, s := range pool.Snapshot() {
+		if s.Healthy {
+			healthy++
+		}
+	}
+	if healthy < 2 {
+		t.Fatalf("only %d of 3 backends left healthy", healthy)
+	}
+}
+
+// Busy backends (503) are retried, but retries stay a bounded share of
+// traffic so a fleet that is failing everything isn't hit three times over.
+func TestRetriesStayWithinBudget(t *testing.T) {
+	var calls atomic.Int32
+	busy := func(w http.ResponseWriter, r *http.Request) { http.Error(w, "busy", http.StatusServiceUnavailable) }
+	h := New(testPool(t,
+		config.Backend{Name: "a", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}},
+		config.Backend{Name: "b", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}},
+		config.Backend{Name: "c", URL: countingUpstream(t, &calls, busy), Models: []string{"m"}}))
+	const requests = 500
+	for i := 0; i < requests; i++ {
+		post(h, modelBody)
+	}
+	retries := int(calls.Load()) - requests
+	if limit := requests/5 + retryBurst; retries > limit {
+		t.Fatalf("%d retries for %d requests, want at most %d", retries, requests, limit)
 	}
 }
 
@@ -601,6 +677,16 @@ func memoryCache(t *testing.T) *cache.Cache {
 		defer mu.Unlock()
 		stored[body.ID] = body.Metadata
 	})
+	mux.HandleFunc("GET /v1/vectors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		md, ok := stored[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"vector": map[string]any{"metadata": md}})
+	})
 	mux.HandleFunc("POST /v1/search", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -658,6 +744,42 @@ func TestCacheIsPrivatePerCaller(t *testing.T) {
 	}
 }
 
+func TestToolRequestsAreNotCached(t *testing.T) {
+	h := cachedHandler(t, "m")
+	body := `{"model":"m","tools":[{"type":"function","function":{"name":"refund"}}],` + chat + `}`
+	post(h, body)
+	h.Drain(context.Background())
+	if rec := post(h, body); rec.Header().Get("X-Inferoute-Cache") == "hit" {
+		t.Fatal("a tool-calling request was answered from cache")
+	}
+}
+
+func TestAnonymousCallersDoNotShareCache(t *testing.T) {
+	h := cachedHandler(t, "m")
+	h.CallerKey = func(r *http.Request) string { return r.Header.Get("X-Ip") }
+	body := `{"model":"m",` + chat + `}`
+	post(h, body, "X-Ip", "10.0.0.1")
+	h.Drain(context.Background())
+	if rec := post(h, body, "X-Ip", "10.0.0.2"); rec.Header().Get("X-Inferoute-Cache") == "hit" {
+		t.Fatal("one anonymous client read another's cached response")
+	}
+}
+
+func TestReplaysGetFreshIDs(t *testing.T) {
+	for _, body := range []string{
+		`{"id":"chatcmpl-1","created":1,"choices":[]}`,
+		"data: {\"id\":\"chatcmpl-1\",\"created\":1}\n\ndata: [DONE]\n\n",
+	} {
+		got := string(freshIDs([]byte(body)))
+		if strings.Contains(got, "chatcmpl-1") || strings.Contains(got, `"created":1,`) || strings.Contains(got, `"created":1}`) {
+			t.Fatalf("ids not replaced: %s", got)
+		}
+		if strings.HasPrefix(body, "data:") && (!strings.HasSuffix(got, "data: [DONE]\n\n") || strings.Count(got, "\n\n") != 2) {
+			t.Fatalf("SSE framing changed: %q", got)
+		}
+	}
+}
+
 func TestNoStoreBypassesCache(t *testing.T) {
 	h := cachedHandler(t, "m")
 	body := `{"model":"m",` + chat + `}`
@@ -669,12 +791,15 @@ func TestNoStoreBypassesCache(t *testing.T) {
 }
 
 func TestMessagePrefixesMatchAcrossTurns(t *testing.T) {
-	turn1 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"}]`))
-	turn2 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]`))
+	turn1, a1 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"}]`))
+	turn2, a2 := messagePrefixes(json.RawMessage(`[{"role":"system","content":"be brief"},{"role":"user","content":"hi"},{"role":"assistant","content":"hello"},{"role":"user","content":"more"}]`))
 	if len(turn1) != 2 || len(turn2) != 4 || turn1[1] != turn2[1] {
 		t.Fatalf("turn 2 does not extend turn 1: %v %v", turn1, turn2)
 	}
-	if messagePrefixes(json.RawMessage(`"not a list"`)) != nil {
+	if a1 != 1 || a2 != 1 || turn1[a1] != turn2[a2] {
+		t.Fatalf("anchors %d, %d do not cover the same opening", a1, a2)
+	}
+	if p, _ := messagePrefixes(json.RawMessage(`"not a list"`)); p != nil {
 		t.Fatal("non-list messages produced prefixes")
 	}
 }
@@ -766,5 +891,73 @@ func TestStreamUsageIsRequestedWithoutDroppingOptions(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metrics.Tokens.WithLabelValues("stream-model", "s", "anonymous", "completion")); got != 2 {
 		t.Fatalf("completion tokens metric = %v, want 2", got)
+	}
+}
+
+// A stream cut off before its usage chunk (by the backend or the client)
+// is still charged: the prompt plus the text that was sent.
+func TestTruncatedStreamIsChargedAnEstimate(t *testing.T) {
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 10 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"abcdefgh"}}]}`+"\n\n")
+		}
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // drop the connection before any usage
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	b := usage.NewLocal(time.Hour)
+	h.Budget, h.BudgetTokens = b, 1<<40
+	h.CallerKey = func(*http.Request) string { return "c" }
+	func() {
+		defer func() { recover() }() // the gateway aborts the client too
+		post(h, `{"model":"m","stream":true}`)
+	}()
+	if got := b.Used("c"); got < 20 {
+		t.Fatalf("charged %d tokens for 80 streamed characters, want at least 20", got)
+	}
+}
+
+func TestPerCallerConcurrencyCap(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Caller") == "greedy" {
+			close(entered)
+			<-release
+		}
+	})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetMaxConcurrentPerCaller(1)
+	h.CallerKey = func(r *http.Request) string { return r.Header.Get("X-Caller") }
+	done := make(chan struct{})
+	go func() { post(h, modelBody, "X-Caller", "greedy"); close(done) }()
+	<-entered
+	second := post(h, modelBody, "X-Caller", "greedy")
+	other := post(h, modelBody, "X-Caller", "polite")
+	close(release)
+	<-done
+	if second.Code != http.StatusTooManyRequests || other.Code != http.StatusOK {
+		t.Fatalf("greedy second request %d, other caller %d", second.Code, other.Code)
+	}
+}
+
+func TestOnlyListedPathsAreForwarded(t *testing.T) {
+	var calls atomic.Int32
+	url := countingUpstream(t, &calls, func(w http.ResponseWriter, r *http.Request) {})
+	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: []string{"m"}}))
+	h.SetProxyPaths([]string{"/v1/chat/completions"})
+	for _, target := range []string{"/v1/files", "/v1/chat%2Fcompletions", "/v1/chat/completions/../../admin"} {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(modelBody))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", target, rec.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("%d requests reached the backend", calls.Load())
+	}
+	if rec := post(h, modelBody); rec.Code != http.StatusOK {
+		t.Fatalf("listed path: status %d", rec.Code)
 	}
 }

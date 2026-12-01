@@ -1,25 +1,30 @@
-// Package cache implements semantic response caching backed by NuclaDB: it
-// embeds the request's prompt text, looks up the nearest cached vector, and
-// serves the stored response verbatim on a close-enough match. Both
-// non-streaming and streaming (SSE) responses are cached; a streamed hit is
-// replayed as one write of the originally captured bytes rather than
-// re-created chunk by chunk.
+// Package cache caches chat responses in NuclaDB.
 //
-// The embedding model's output dimensionality must match the dimension the
-// target NuclaDB instance was started with (nucladbd -dim); this package
-// doesn't validate that, NuclaDB's insert call will just reject mismatched
-// vectors.
+// In the default "exact" mode an entry is found by an id derived from the
+// scope and the exact messages, so only an identical request in the same
+// scope is ever served from cache; no embedding is needed to look one up.
+// In "semantic" mode the prompt is embedded and the nearest entry in the
+// same scope is served when it is within MaxDistance and its last user
+// message is identical, so earlier turns may be worded differently but the
+// question being answered may not.
+//
+// Entries never hold the prompt in plaintext, only hashes of it. With an
+// EncryptionKey the stored response is sealed with AES-GCM under a key
+// derived per scope.
 //
 // NuclaDB's cosine-metric "score" is a distance (1 - cosine similarity), not
-// a similarity: 0 means identical, larger means further apart. MaxDistance
-// is compared against that distance directly — don't treat it as a
-// similarity threshold.
+// a similarity: 0 means identical, larger means further apart.
 package cache
 
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +33,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -35,13 +41,19 @@ import (
 )
 
 type Config struct {
+	// Semantic selects nearest-neighbour matching instead of exact matching.
+	Semantic             bool
 	NuclaDBAddr          string
+	NuclaDBAPIKey        string // sent as a bearer token, if set
 	EmbeddingBackendAddr string
+	EmbeddingAPIKey      string // sent as a bearer token, if set
 	EmbeddingModel       string
 	MaxDistance          float32
 	TenantID             string
 	LookupTimeout        time.Duration // 0 means 2 seconds
 	TTL                  time.Duration // 0 means entries never expire
+	// EncryptionKey, if set, seals stored responses with AES-GCM.
+	EncryptionKey string
 }
 
 type Cache struct {
@@ -57,7 +69,7 @@ var ErrUnavailable = errors.New("cache temporarily bypassed after a failure")
 const (
 	outageBackoff = 30 * time.Second
 	maxErrorBody  = 4 << 10
-	maxSearchBody = 32 << 20 // searchDepth entries of up to ~1 MiB, JSON-escaped
+	maxSearchBody = 8 << 20 // one entry of up to ~1 MiB, JSON-escaped and maybe sealed
 )
 
 func New(cfg Config) *Cache {
@@ -73,12 +85,7 @@ func New(cfg Config) *Cache {
 // startup: an "already exists" error from NuclaDB is not surfaced.
 func (c *Cache) EnsureTenant(ctx context.Context) error {
 	body, _ := json.Marshal(map[string]string{"tenant_id": c.cfg.TenantID})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.NuclaDBAddr+"/v1/tenants", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.client.Do(req)
+	resp, err := c.nucla(ctx, http.MethodPost, "/v1/tenants", body)
 	if err != nil {
 		return fmt.Errorf("creating cache tenant: %w", err)
 	}
@@ -95,13 +102,35 @@ func (c *Cache) EnsureTenant(ctx context.Context) error {
 	return nil
 }
 
-// searchDepth is how many neighbours are checked for one in the right scope.
-const searchDepth = 10
-
 // Scope derives the partition a request's entries live in. Only requests
 // with the same scope may share a cached response.
 func Scope(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// Key identifies a request's messages.
+type Key struct {
+	exact string // hash of the canonical JSON of every message
+	last  string // hash of the last user message
+	text  string // what gets embedded in semantic mode
+}
+
+// NewKey builds the key for messages. The exact form is their canonical
+// JSON, so no two different conversations share it.
+func NewKey(messages []Message) Key {
+	canonical, _ := json.Marshal(messages)
+	var last string
+	for _, m := range messages {
+		if m.Role == "user" {
+			last = m.Content
+		}
+	}
+	return Key{exact: hash(string(canonical)), last: hash(last), text: PromptText(messages)}
+}
+
+func hash(s string) string {
+	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -110,7 +139,7 @@ type Result struct {
 	Hit         bool
 	Body        []byte
 	ContentType string    // text/event-stream for a streamed response
-	Vector      []float32 // the prompt's embedding, reusable by Store
+	Vector      []float32 // the prompt's embedding in semantic mode, reusable by Store
 }
 
 // EnsureTenantLoop retries EnsureTenant with backoff until it succeeds or ctx
@@ -131,36 +160,72 @@ func (c *Cache) EnsureTenantLoop(ctx context.Context, retry time.Duration) {
 	}
 }
 
-// Lookup embeds text and returns the nearest entry in scope whose distance
-// is within MaxDistance.
-func (c *Cache) Lookup(ctx context.Context, scope, text string) (Result, error) {
+// Lookup returns the entry for key in scope, if there is a live one.
+func (c *Cache) Lookup(ctx context.Context, scope string, key Key) (Result, error) {
 	if time.Now().UnixNano() < c.downUntil.Load() {
 		return Result{}, ErrUnavailable
 	}
-	res, err := c.lookup(ctx, scope, text)
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.LookupTimeout)
+	defer cancel()
+	var res Result
+	var err error
+	if c.cfg.Semantic {
+		res, err = c.nearest(ctx, scope, key)
+	} else {
+		res, err = c.exact(ctx, scope, key)
+	}
 	if err != nil && ctx.Err() == nil {
 		c.downUntil.Store(time.Now().Add(outageBackoff).UnixNano())
 	}
 	return res, err
 }
 
-func (c *Cache) lookup(ctx context.Context, scope, text string) (Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.LookupTimeout)
-	defer cancel()
-	vec, err := c.embed(ctx, text)
+type entry struct {
+	Score    float32           `json:"score"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+// exact fetches the entry by id.
+func (c *Cache) exact(ctx context.Context, scope string, key Key) (Result, error) {
+	path := "/v1/vectors/" + idFor(scope, key) + "?tenant_id=" + url.QueryEscape(c.cfg.TenantID)
+	resp, err := c.nucla(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return Result{}, fmt.Errorf("reading cache: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return Result{}, nil
+	}
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return Result{}, fmt.Errorf("reading cache: %s: %s", resp.Status, b)
+	}
+	var out struct {
+		Vector entry `json:"vector"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSearchBody)).Decode(&out); err != nil {
+		return Result{}, fmt.Errorf("decoding cache entry: %w", err)
+	}
+	// The id is 64 bits of a hash, so the full key is checked too.
+	if out.Vector.Metadata["key"] != key.exact {
+		return Result{}, nil
+	}
+	return c.serve(scope, out.Vector.Metadata), nil
+}
+
+// nearest embeds the prompt and searches the scope for an entry with the
+// same last user message.
+func (c *Cache) nearest(ctx context.Context, scope string, key Key) (Result, error) {
+	vec, err := c.embed(ctx, key.text)
 	if err != nil {
 		return Result{}, fmt.Errorf("embedding for cache lookup: %w", err)
 	}
-
+	maxScore := c.cfg.MaxDistance
 	reqBody, _ := json.Marshal(map[string]any{
-		"query": vec, "top_k": searchDepth, "tenant_id": c.cfg.TenantID,
+		"query": vec, "top_k": 1, "tenant_id": c.cfg.TenantID, "max_score": maxScore,
+		"filters": map[string]string{"scope": scope, "last": key.last},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.NuclaDBAddr+"/v1/search", bytes.NewReader(reqBody))
-	if err != nil {
-		return Result{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.client.Do(req)
+	resp, err := c.nucla(ctx, http.MethodPost, "/v1/search", reqBody)
 	if err != nil {
 		return Result{}, fmt.Errorf("searching cache: %w", err)
 	}
@@ -169,30 +234,44 @@ func (c *Cache) lookup(ctx context.Context, scope, text string) (Result, error) 
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 		return Result{}, fmt.Errorf("searching cache: %s: %s", resp.Status, b)
 	}
-
 	var result struct {
-		Matches []struct {
-			Score    float32           `json:"score"`
-			Metadata map[string]string `json:"metadata"`
-		} `json:"matches"`
+		Matches []entry `json:"matches"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSearchBody)).Decode(&result); err != nil {
 		return Result{}, fmt.Errorf("decoding cache search response: %w", err)
 	}
 	for _, m := range result.Matches {
-		if m.Score > c.cfg.MaxDistance || m.Metadata["scope"] != scope || m.Metadata["response"] == "" {
+		// Checked again here in case the store ignores a filter.
+		if m.Score > maxScore || m.Metadata["scope"] != scope || m.Metadata["last"] != key.last {
 			continue
 		}
-		if c.expired(m.Metadata["stored_at"]) {
-			continue
-		}
-		ct := m.Metadata["content_type"]
-		if ct == "" {
-			ct = "application/json"
-		}
-		return Result{Hit: true, Body: []byte(m.Metadata["response"]), ContentType: ct, Vector: vec}, nil
+		res := c.serve(scope, m.Metadata)
+		res.Vector = vec
+		return res, nil
 	}
 	return Result{Vector: vec}, nil
+}
+
+// serve turns a stored entry into a hit, unless it expired or cannot be
+// opened.
+func (c *Cache) serve(scope string, md map[string]string) Result {
+	if md["scope"] != scope || md["response"] == "" || c.expired(md["stored_at"]) {
+		return Result{}
+	}
+	body := []byte(md["response"])
+	if md["sealed"] == "1" {
+		var err error
+		if body, err = c.open(scope, md["response"]); err != nil {
+			return Result{} // sealed under another key, or tampered with
+		}
+	} else if c.cfg.EncryptionKey != "" {
+		return Result{} // written before encryption was turned on
+	}
+	ct := md["content_type"]
+	if ct == "" {
+		ct = "application/json"
+	}
+	return Result{Hit: true, Body: body, ContentType: ct}
 }
 
 func (c *Cache) expired(storedAt string) bool {
@@ -203,31 +282,28 @@ func (c *Cache) expired(storedAt string) bool {
 	return err != nil || time.Since(time.Unix(unix, 0)) > c.cfg.TTL
 }
 
-// Store embeds text and upserts it into NuclaDB with response and
-// contentType attached as metadata, keyed so an identical prompt in the same
-// scope overwrites in place.
-// vec may carry the embedding from Lookup; nil computes it.
-func (c *Cache) Store(ctx context.Context, scope, text string, vec []float32, response []byte, contentType string) error {
+// Store saves response for key in scope. In semantic mode vec may carry the
+// embedding from Lookup; nil computes it. In exact mode the vector only
+// satisfies the store, which needs one, so it is still embedded.
+func (c *Cache) Store(ctx context.Context, scope string, key Key, vec []float32, response []byte, contentType string) error {
 	if vec == nil {
 		var err error
-		if vec, err = c.embed(ctx, text); err != nil {
+		if vec, err = c.embed(ctx, key.text); err != nil {
 			return fmt.Errorf("embedding for cache store: %w", err)
 		}
 	}
-
-	reqBody, _ := json.Marshal(map[string]any{
-		"id":        idFor(scope, text),
-		"values":    vec,
-		"tenant_id": c.cfg.TenantID,
-		"metadata": map[string]string{"response": string(response), "prompt": text, "content_type": contentType, "scope": scope,
-			"stored_at": strconv.FormatInt(time.Now().Unix(), 10)},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.NuclaDBAddr+"/v1/vectors", bytes.NewReader(reqBody))
-	if err != nil {
-		return err
+	md := map[string]string{
+		"response": string(response), "content_type": contentType, "scope": scope,
+		"key": key.exact, "last": key.last,
+		"stored_at": strconv.FormatInt(time.Now().Unix(), 10),
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.client.Do(req)
+	if c.cfg.EncryptionKey != "" {
+		md["response"], md["sealed"] = c.seal(scope, response), "1"
+	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"id": idFor(scope, key), "values": vec, "tenant_id": c.cfg.TenantID, "metadata": md,
+	})
+	resp, err := c.nucla(ctx, http.MethodPost, "/v1/vectors", reqBody)
 	if err != nil {
 		return fmt.Errorf("storing in cache: %w", err)
 	}
@@ -239,10 +315,94 @@ func (c *Cache) Store(ctx context.Context, scope, text string, vec []float32, re
 	return nil
 }
 
-// idFor derives a NuclaDB vector id (a decimal uint64) from scope and text.
-func idFor(scope, text string) string {
-	sum := sha256.Sum256([]byte(scope + "\x00" + text))
+// Sweep deletes entries older than TTL, so the store does not grow with
+// entries that can never be served. It does nothing without a TTL.
+func (c *Cache) Sweep(ctx context.Context) (int, error) {
+	if c.cfg.TTL <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().Add(-c.cfg.TTL).Unix()
+	reqBody, _ := json.Marshal(map[string]any{
+		"tenant_id": c.cfg.TenantID,
+		"where":     []map[string]string{{"key": "stored_at", "op": "lt", "value": strconv.FormatInt(cutoff, 10)}},
+	})
+	resp, err := c.nucla(ctx, http.MethodPost, "/v1/vectors:delete", reqBody)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return 0, fmt.Errorf("%s: %s", resp.Status, b)
+	}
+	var out struct {
+		Deleted json.Number `json:"deleted"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	n, _ := out.Deleted.Int64()
+	return int(n), nil
+}
+
+// SweepLoop runs Sweep every interval until ctx ends.
+func (c *Cache) SweepLoop(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := c.Sweep(ctx); err != nil {
+				log.Printf("inferoute: cache sweep: %v", err)
+			} else if n > 0 {
+				log.Printf("inferoute: cache sweep removed %d expired entries", n)
+			}
+		}
+	}
+}
+
+// idFor derives a NuclaDB vector id (a decimal uint64) from scope and key.
+func idFor(scope string, key Key) string {
+	sum := sha256.Sum256([]byte(scope + "\x00" + key.exact))
 	return strconv.FormatUint(binary.BigEndian.Uint64(sum[:8]), 10)
+}
+
+// nucla sends a request to NuclaDB with the API key, if any.
+func (c *Cache) nucla(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.cfg.NuclaDBAddr+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.NuclaDBAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.NuclaDBAPIKey)
+	}
+	return c.client.Do(req)
+}
+
+// scopeAEAD derives the AES key for one scope, so an entry cannot be opened
+// under another scope even by someone who can rewrite metadata.
+func (c *Cache) scopeAEAD(scope string) cipher.AEAD {
+	key, _ := hkdf.Key(sha256.New, []byte(c.cfg.EncryptionKey), nil, "inferoute cache "+scope, 32)
+	block, _ := aes.NewCipher(key)
+	aead, _ := cipher.NewGCM(block)
+	return aead
+}
+
+func (c *Cache) seal(scope string, plain []byte) string {
+	aead := c.scopeAEAD(scope)
+	nonce := make([]byte, aead.NonceSize())
+	rand.Read(nonce)
+	return base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(scope)))
+}
+
+func (c *Cache) open(scope, sealed string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(sealed)
+	aead := c.scopeAEAD(scope)
+	if err != nil || len(raw) < aead.NonceSize() {
+		return nil, errors.New("malformed sealed entry")
+	}
+	return aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(scope))
 }
 
 // embed calls an Ollama-compatible /api/embeddings endpoint.
@@ -253,6 +413,9 @@ func (c *Cache) embed(ctx context.Context, text string) ([]float32, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.EmbeddingAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.EmbeddingAPIKey)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -276,7 +439,8 @@ func (c *Cache) embed(ctx context.Context, text string) ([]float32, error) {
 }
 
 // PromptText joins the content of chat messages into the text that gets
-// embedded and used as the cache key.
+// embedded. It is ambiguous (content can contain "\nuser: "), so it is never
+// used to tell requests apart.
 func PromptText(messages []Message) string {
 	parts := make([]string, 0, len(messages))
 	for _, m := range messages {

@@ -31,6 +31,20 @@ checksum:
   name_template: checksums.txt
   algorithm: sha256
 
+# One SPDX SBOM per archive, made by syft.
+sboms:
+  - artifacts: archive
+
+# Keyless signature over checksums.txt, which covers every archive. Verify
+# with: cosign verify-blob --bundle checksums.txt.sigstore.json
+#   --certificate-identity-regexp 'https://github.com/Rakshit-gen/inferoute/'
+#   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "${artifact}", "--yes"]
+    artifacts: checksum
+
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 

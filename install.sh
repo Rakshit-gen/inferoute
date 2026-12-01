@@ -4,8 +4,10 @@
 #   curl -fsSL https://raw.githubusercontent.com/Rakshit-gen/inferoute/main/install.sh | sh
 #
 # Downloads the release binary for your OS and architecture, checks it
-# against the release's checksums.txt, and puts it in ~/.local/bin. If no
-# release exists yet, it falls back to `go install`.
+# against the release's checksums.txt, and puts it in ~/.local/bin. When
+# cosign is installed it also verifies that checksums.txt was signed by this
+# repository's release workflow. If no release exists yet, it falls back to
+# `go install`.
 #
 #   INFEROUTE_VERSION   version to install (default: latest)
 #   INFEROUTE_BIN_DIR   install directory (default: $HOME/.local/bin)
@@ -66,6 +68,13 @@ main() {
   echo "Downloading $archive..."
   fetch "$base/$archive" "$tmp/$archive" || die "download failed: $base/$archive"
   fetch "$base/checksums.txt" "$tmp/checksums.txt" || die "could not download checksums.txt"
+  if command -v cosign >/dev/null 2>&1 && fetch "$base/checksums.txt.sigstore.json" "$tmp/checksums.txt.sigstore.json" 2>/dev/null; then
+    cosign verify-blob --bundle "$tmp/checksums.txt.sigstore.json" \
+      --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      "$tmp/checksums.txt" >/dev/null 2>&1 || die "checksums.txt signature did not verify"
+    echo "Verified the release signature with cosign."
+  fi
   want="$(grep " $archive\$" "$tmp/checksums.txt" | awk '{print $1}')"
   [ -n "$want" ] || die "$archive is not listed in checksums.txt"
   [ "$want" = "$(sha256 "$tmp/$archive")" ] || die "checksum mismatch for $archive"

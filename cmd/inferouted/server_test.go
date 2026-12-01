@@ -222,7 +222,8 @@ func TestUsageReportsCallersBudget(t *testing.T) {
 	}
 	a.h.Budget, a.h.BudgetTokens = usage.NewLocal(time.Hour), 1000
 	a.h.CallerKey = func(r *http.Request) string { return ratelimit.CallerKey(r, nil) }
-	a.h.Budget.Add("key:"+apiauth.Fingerprint("secret"), 250)
+	r, _, _ := a.h.Budget.Reserve("key:"+apiauth.Fingerprint("secret"), 10, 1000)
+	a.h.Budget.Settle(r, 250)
 
 	rec := get(a.routes(), "/v1/usage", "Authorization", "Bearer secret")
 	var got struct {
@@ -236,5 +237,16 @@ func TestUsageReportsCallersBudget(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, got.ResetsAt); err != nil {
 		t.Fatalf("resets_at %q: %v", got.ResetsAt, err)
+	}
+}
+
+func TestReadyzFailsWhileDraining(t *testing.T) {
+	a := testApp(t)
+	if rec := get(a.routes(), "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("before SIGTERM: %d", rec.Code)
+	}
+	a.draining.Store(true)
+	if rec := get(a.routes(), "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("while draining: %d", rec.Code)
 	}
 }

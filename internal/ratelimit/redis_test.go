@@ -85,7 +85,7 @@ func TestRedisLimiterRefills(t *testing.T) {
 
 func newRedis(t *testing.T, addr string, rps float64, burst int) *RedisLimiter {
 	t.Helper()
-	l, err := NewRedis(addr, rps, burst)
+	l, err := NewRedis(addr, rps, burst, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func newRedis(t *testing.T, addr string, rps float64, burst int) *RedisLimiter {
 }
 
 func TestNewRedisRejectsBadURLWithoutEchoingIt(t *testing.T) {
-	_, err := NewRedis("redis://user:hunter2@host:notaport", 1, 1)
+	_, err := NewRedis("redis://user:hunter2@host:notaport", 1, 1, 0)
 	if err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("err = %v", err)
 	}

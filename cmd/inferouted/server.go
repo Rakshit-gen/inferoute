@@ -34,6 +34,8 @@ type app struct {
 
 	// proxied is h wrapped with rate limiting, when enabled.
 	proxied http.Handler
+	// draining is set on SIGTERM so /readyz sends traffic elsewhere.
+	draining atomic.Bool
 }
 
 // routes builds the HTTP API. Everything under /v1 and /metrics sits behind
@@ -53,7 +55,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("/metrics", gated)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if !a.h.CurrentPool().AnyHealthy() {
+		if a.draining.Load() || !a.h.CurrentPool().AnyHealthy() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
@@ -86,6 +88,7 @@ func (a *app) config(w http.ResponseWriter, r *http.Request) {
 		},
 		"cache": map[string]any{
 			"enabled":      cfg.Cache.Enabled,
+			"mode":         cfg.Cache.Mode,
 			"max_distance": cfg.Cache.MaxDistance,
 		},
 		"api_keys_required": a.gate.Required(),
@@ -136,11 +139,12 @@ func (a *app) models(w http.ResponseWriter, r *http.Request) {
 
 // buildPool creates a pool for cfg and learns its real health before it
 // receives any traffic.
-func buildPool(ctx context.Context, cfg *config.Config) (*backend.Pool, error) {
+func buildPool(ctx context.Context, cfg *config.Config, old *backend.Pool) (*backend.Pool, error) {
 	pool, err := backend.NewPool(cfg.Backends, cfg.LoadBalancing)
 	if err != nil {
 		return nil, err
 	}
+	pool.Inherit(old)
 	pool.HealthTimeout = time.Duration(cfg.HealthCheckTimeout)
 	pool.CheckAll(ctx, cfg.HealthCheckPath)
 	return pool, nil
@@ -160,7 +164,7 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 	if err != nil {
 		return err
 	}
-	pool, err := buildPool(ctx, cfg)
+	pool, err := buildPool(ctx, cfg, a.h.CurrentPool())
 	if err != nil {
 		return err
 	}
@@ -262,6 +266,10 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 		w.Header().Set("X-Request-Id", id)
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
+		caller := "anonymous" // read now: the gate removes the key
+		if token := apiauth.Bearer(r); token != "" {
+			caller = apiauth.Fingerprint(token)[:12]
+		}
 		defer func() {
 			switch r.URL.Path {
 			case "/healthz", "/readyz", "/metrics":
@@ -269,7 +277,7 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 			}
 			slog.Info("request", "id", id, "method", r.Method, "path", r.URL.Path, "status", sw.status,
 				"duration_ms", time.Since(start).Milliseconds(), "client", ratelimit.ClientIP(r, trusted),
-				"backend", w.Header().Get("X-Inferoute-Backend"))
+				"backend", w.Header().Get("X-Inferoute-Backend"), "caller", caller)
 		}()
 		h.ServeHTTP(sw, r)
 	})

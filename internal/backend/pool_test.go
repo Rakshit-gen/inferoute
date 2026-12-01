@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -237,7 +238,7 @@ func TestEjectionOutlastsPassingHealthCheck(t *testing.T) {
 }
 
 func TestConsecutiveFailuresEject(t *testing.T) {
-	p := mustPool(t, []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}})
+	p := mustPool(t, []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}, {Name: "b", URL: "http://b", Models: []string{"m"}}})
 	b := p.all[0]
 	p.ReportFailure(b)
 	p.ReportFailure(b)
@@ -250,6 +251,38 @@ func TestConsecutiveFailuresEject(t *testing.T) {
 	p.ReportFailure(b)
 	if b.Healthy() {
 		t.Fatal("three consecutive failures must eject")
+	}
+}
+
+// Failed requests may be the request's fault, so they can never take out
+// more than a third of the pool or the last backend for a model.
+func TestFailedRequestsCannotEmptyThePool(t *testing.T) {
+	p := mustPool(t, []config.Backend{
+		{Name: "a", URL: "http://a", Models: []string{"m"}},
+		{Name: "b", URL: "http://b", Models: []string{"m"}},
+		{Name: "c", URL: "http://c", Models: []string{"m"}},
+	})
+	for i := 0; i < 100; i++ {
+		for _, b := range p.all {
+			p.ReportFailure(b)
+		}
+	}
+	ejected := 0
+	for _, b := range p.all {
+		if !b.Healthy() {
+			ejected++
+		}
+	}
+	if ejected != 1 {
+		t.Fatalf("%d of 3 backends ejected, want 1", ejected)
+	}
+
+	solo := mustPool(t, []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}})
+	for i := 0; i < 10; i++ {
+		solo.ReportFailure(solo.all[0])
+	}
+	if !solo.all[0].Healthy() {
+		t.Fatal("the only backend for a model must not be ejected for failed requests")
 	}
 }
 
@@ -396,7 +429,7 @@ func turns(conversation string, n int) []uint64 {
 
 func pick(t *testing.T, p *Pool, prefixes []uint64) *Backend {
 	t.Helper()
-	b, release, err := p.NextFor("llama3", prefixes)
+	b, release, err := p.NextFor("llama3", prefixes, 0) // turns() opens with the user message
 	if err != nil {
 		t.Fatalf("NextFor: %v", err)
 	}
@@ -485,5 +518,91 @@ func TestPrefixMemoryForgetsOldestGeneration(t *testing.T) {
 	}
 	if m.depth([]uint64{99, uint64(2*prefixMemorySize + 9)}) != 2 {
 		t.Fatal("most recent entry forgotten")
+	}
+}
+
+func TestReloadKeepsRuntimeState(t *testing.T) {
+	specs := []config.Backend{{Name: "a", URL: "http://a", Models: []string{"m"}}, {Name: "b", URL: "http://b", Models: []string{"m"}}}
+	old := mustPool(t, specs)
+	old.MarkUnhealthy(old.all[0])
+	_, release, _ := old.Next("m", old.all[0]) // a request in flight on b
+
+	moved := slices.Clone(specs)
+	moved[1].URL = "http://b2" // a different server under the same name starts fresh
+	p := mustPool(t, moved)
+	p.Inherit(old)
+	if p.all[0].Healthy() {
+		t.Fatal("an ejected backend was trusted again after a reload")
+	}
+	if p.all[1].inflight.Load() != 0 {
+		t.Fatal("a backend whose URL changed inherited state")
+	}
+	same := mustPool(t, specs)
+	same.Inherit(old)
+	release()
+	if n := same.all[1].inflight.Load(); n != 0 {
+		t.Fatalf("in-flight count %d after the old request finished", n)
+	}
+}
+
+func TestLeastPendingRespectsWeight(t *testing.T) {
+	p := mustPool(t, []config.Backend{
+		{Name: "big", URL: "http://big", Models: []string{"m"}, Weight: 4},
+		{Name: "small", URL: "http://small", Models: []string{"m"}, Weight: 1},
+	}, LeastPending)
+	counts := map[string]int{}
+	for range 50 {
+		b, _, err := p.Next("m") // never released: in-flight keeps growing
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts[b.Name]++
+	}
+	if counts["big"] < 35 {
+		t.Fatalf("weight 4 vs 1 got %v", counts)
+	}
+}
+
+func TestHealthCheckNeeds2xx(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+		url := probeServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })
+		p := mustPool(t, []config.Backend{{Name: "a", URL: url, Models: []string{"m"}}})
+		p.CheckAll(context.Background(), "/")
+		if p.AnyHealthy() {
+			t.Fatalf("a backend answering %d was healthy", code)
+		}
+	}
+}
+
+// Two gateways with no shared memory send a new conversation, and each of
+// its turns, to the same backend.
+func TestAffinityAgreesAcrossInstances(t *testing.T) {
+	for c := range 20 {
+		conv := fmt.Sprintf("conversation %d", c)
+		one, two := affinityPool(t, 4), affinityPool(t, 4)
+		first := pick(t, one, turns(conv, 1)).Name
+		if got := pick(t, two, turns(conv, 3)).Name; got != first {
+			t.Fatalf("%s: turn 1 went to %s on one instance, turn 3 to %s on a fresh one", conv, first, got)
+		}
+	}
+}
+
+// A backend that has only seen the shared system prompt must not pull new
+// conversations to itself; the conversation's own opening decides.
+func TestSharedPreambleDoesNotDecide(t *testing.T) {
+	sys := []byte("system: be brief")
+	conv := func(i int) []uint64 {
+		return HashPrefixes([][]byte{sys, []byte(fmt.Sprintf("user: question %d", i))})
+	}
+	for i := range 20 {
+		warm, fresh := affinityPool(t, 4), affinityPool(t, 4)
+		warm.all[0].prefixes.add(conv(1000)[:1]) // backend a saw the system prompt
+		b, release, _ := warm.NextFor("llama3", conv(i), 1)
+		release()
+		want, release2, _ := fresh.NextFor("llama3", conv(i), 1)
+		release2()
+		if b.Name != want.Name {
+			t.Fatalf("conversation %d went to %s, not its own choice %s", i, b.Name, want.Name)
+		}
 	}
 }

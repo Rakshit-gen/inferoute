@@ -110,9 +110,23 @@ func TestRejectsBadRateLimit(t *testing.T) {
 }
 
 func TestRejectsBadCache(t *testing.T) {
-	ok := `"enabled":true,"nucladb_addr":"http://n","embedding_backend_addr":"http://e","embedding_model":"m"`
-	wantErr(t, `{"cache":{"enabled":true,"nucladb_addr":"n:1","embedding_backend_addr":"http://e","embedding_model":"m"},`+oneBackend+`}`, "nucladb_addr")
-	wantErr(t, `{"cache":{`+ok+`,"max_distance":3},`+oneBackend+`}`, "max_distance")
+	ok := `"enabled":true,"nucladb_addr":"https://n","embedding_backend_addr":"http://localhost:1","embedding_model":"m"`
+	keys := `"api_keys":["k"],`
+	wantErr(t, `{`+keys+`"cache":{"enabled":true,"nucladb_addr":"n:1","embedding_backend_addr":"http://localhost:1","embedding_model":"m"},`+oneBackend+`}`, "nucladb_addr")
+	wantErr(t, `{`+keys+`"cache":{`+ok+`,"max_distance":3},`+oneBackend+`}`, "max_distance")
+	wantErr(t, `{`+keys+`"cache":{`+ok+`,"mode":"fuzzy"},`+oneBackend+`}`, "cache.mode")
+	wantErr(t, `{`+keys+`"cache":{"enabled":true,"nucladb_addr":"http://nucladb:8080","embedding_backend_addr":"http://localhost:1","embedding_model":"m"},`+oneBackend+`}`, "allow_plaintext")
+	wantErr(t, `{"cache":{`+ok+`},`+oneBackend+`}`, "api_keys")
+}
+
+func TestCacheDefaults(t *testing.T) {
+	cfg, err := load(t, `{"api_keys":["k"],"cache":{"enabled":true,"nucladb_addr":"http://127.0.0.1:1","embedding_backend_addr":"http://localhost:1","embedding_model":"m","max_distance":0},`+oneBackend+`}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cache.Mode != "exact" || *cfg.Cache.MaxDistance != 0 {
+		t.Fatalf("mode %q, max_distance %v: an explicit 0 must stay 0", cfg.Cache.Mode, *cfg.Cache.MaxDistance)
+	}
 }
 
 func TestRejectsDanglingAlias(t *testing.T) {

@@ -1,0 +1,42 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/rakshit-gen/inferoute
+  tag: "" # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+
+# The gateway's config.json, stored in a Secret because it can hold API keys.
+# listen_addr must match service.targetPort. Values may use ${VAR}, filled
+# from env below.
+config:
+  listen_addr: ":8081"
+  shutdown_timeout: 30s
+  shutdown_drain_delay: 5s
+  load_balancing: prefix_affinity
+  health_check_path: /health
+  backends:
+    - name: vllm-0
+      url: http://vllm-0.vllm:8000
+      models: [llama3]
+  # api_keys: ["${INFEROUTE_API_KEY}"]  # with the env entry below
+
+# Extra environment, e.g. keys referenced as ${VAR} in config.
+env: []
+#  - name: INFEROUTE_API_KEY
+#    valueFrom: {secretKeyRef: {name: inferoute-keys, key: api-key}}
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8081
+
+podDisruptionBudget:
+  minAvailable: 1
+
+resources:
+  requests: {cpu: 100m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
