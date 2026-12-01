@@ -19,6 +19,12 @@
 - Admin API behind its own `admin_key`: `/admin/state`, drain and undrain a
   backend (kept across reloads), and `/admin/reload` that reports errors.
   `/v1/backends` also shows `drained` and `ejected`.
+- OpenTelemetry tracing over OTLP/HTTP (`tracing.otlp_endpoint`). Requests
+  continue the caller's `traceparent`, each backend attempt is a child
+  span, and access logs carry the `trace_id`. The binary is about 6 MB
+  larger for it.
+- Go 1.26 is now required to build from source (the OpenTelemetry SDK
+  needs it).
 - Metrics for time to first byte, gaps between stream chunks, output tokens
   per second and each backend's latency estimate.
 

@@ -43,6 +43,19 @@ type Backend struct {
 	Discover string `json:"discover"`
 }
 
+// Tracing configures OpenTelemetry trace export.
+type Tracing struct {
+	// OTLPEndpoint is an OTLP/HTTP collector, e.g. http://collector:4318.
+	// Empty turns tracing off.
+	OTLPEndpoint string `json:"otlp_endpoint"`
+	// Headers go with every export, for collectors that need a key.
+	Headers map[string]string `json:"headers"`
+	// SampleRatio is the share of new traces kept; a trace the client
+	// started keeps the client's decision. Unset means 1.
+	SampleRatio *float64 `json:"sample_ratio"`
+	ServiceName string   `json:"service_name"`
+}
+
 // Duration is a time.Duration written in config as a string such as "10s".
 type Duration time.Duration
 
@@ -225,7 +238,8 @@ type Config struct {
 	// AdminKey enables /admin/ (drain, reload, state) for callers that
 	// send it as a bearer token. Empty leaves /admin/ off. It is separate
 	// from api_keys so client keys cannot drain backends.
-	AdminKey string `json:"admin_key"`
+	AdminKey string  `json:"admin_key"`
+	Tracing  Tracing `json:"tracing"`
 	// DiscoveryInterval is how often DNS-discovered backends are
 	// re-resolved.
 	DiscoveryInterval Duration `json:"discovery_interval"`
@@ -303,6 +317,11 @@ func (c *Config) expandSecrets() (err error) {
 			return fmt.Errorf("api_keys[%d]: %w", i, err)
 		}
 	}
+	for k, v := range c.Tracing.Headers {
+		if c.Tracing.Headers[k], err = expandSecret(v); err != nil {
+			return fmt.Errorf("tracing.headers[%s]: %w", k, err)
+		}
+	}
 	if c.AdminKey, err = expandSecret(c.AdminKey); err != nil {
 		return fmt.Errorf("admin_key: %w", err)
 	}
@@ -375,6 +394,21 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: shutdown_timeout must be positive", path)
+	}
+	if cfg.Tracing.OTLPEndpoint != "" {
+		if err := checkHTTPURL(cfg.Tracing.OTLPEndpoint); err != nil {
+			return nil, fmt.Errorf("config %s: tracing.otlp_endpoint: %w", path, err)
+		}
+	}
+	if cfg.Tracing.SampleRatio == nil {
+		one := 1.0
+		cfg.Tracing.SampleRatio = &one
+	}
+	if r := *cfg.Tracing.SampleRatio; r < 0 || r > 1 {
+		return nil, fmt.Errorf("config %s: tracing.sample_ratio must be between 0 and 1", path)
+	}
+	if cfg.Tracing.ServiceName == "" {
+		cfg.Tracing.ServiceName = "inferoute"
 	}
 	if cfg.AdminKey != "" && len(cfg.AdminKey) < 16 {
 		return nil, fmt.Errorf("config %s: admin_key must be at least 16 characters", path)

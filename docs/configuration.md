@@ -37,6 +37,7 @@ and the health-check settings. Everything else needs a restart.
 | `max_request_body_bytes` | Largest accepted request body. Defaults to 16 MiB. |
 | `proxy_paths` | The paths forwarded to backends. Defaults to `/v1/chat/completions`, `/v1/completions` and `/v1/embeddings`; any other path under `/v1/` gets `404`, as does a path with escaped characters, so a backend's admin or file routes are never reachable through the gateway. |
 | `admin_key` | Turns on `/admin/` (below) for callers that send it as `Authorization: Bearer <key>`. At least 16 characters, and not one of `api_keys`, so client keys can never drain a backend. Values may use `${VAR}`. Empty, the default, leaves `/admin/` answering `404`. Needs a restart to change. |
+| `tracing.otlp_endpoint`, `.headers`, `.sample_ratio`, `.service_name` | Send OpenTelemetry traces to an OTLP/HTTP collector such as `http://otel-collector:4318` (`/v1/traces` is added when the URL has no path). `headers` go with every export, for hosted collectors that need a key, and may use `${VAR}`. `sample_ratio` (default `1`) is the share of new traces kept; a request that arrives with a `traceparent` keeps the caller's decision. `service_name` defaults to `inferoute`. Empty `otlp_endpoint`, the default, turns tracing off, and a client's `traceparent` then reaches the backend untouched. Needs a restart to change. |
 | `max_concurrent_requests` | Requests handled at once. Defaults to 1024; `0` disables the limit. A request only takes a slot once its body has arrived, so slow uploads cannot hold slots. |
 | `queue_size`, `queue_timeout` | When every slot is taken, up to `queue_size` requests wait for one, each for at most `queue_timeout` (default `10s`). A freed slot goes to the waiting request with the highest key `priority`; within one priority, callers take turns, so one caller with a long backlog does not hold up another. A full queue sheds its newest lowest-priority waiter to admit a higher-priority request. Requests that are not admitted get `503 overloaded` with `Retry-After`. `queue_size` defaults to `0`: refuse at once, as before. |
 | `max_concurrent_per_caller` | Requests one caller (API key, or client IP without keys) may have in flight; more get `429`. `0`, the default, means no cap. |
@@ -96,6 +97,17 @@ With `admin_key` set:
 Draining before you restart a backend makes the restart invisible to
 clients: drain, wait for `inflight` to reach 0 in `/admin/state`, restart,
 undrain.
+
+## Tracing
+
+With `tracing.otlp_endpoint` set, each request is a server span that
+continues the caller's W3C `traceparent`, with the model, whether it
+streamed, time spent queued, a fallback if one happened, and token counts
+(`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`). Each attempt
+on a backend is a child span named after the operation and model, like
+`chat llama3`, and the backend receives a `traceparent` pointing at that
+span, so a vLLM or SGLang server with tracing on shows up in the same
+trace. Access log lines carry the `trace_id`.
 
 ## Metrics
 

@@ -199,6 +199,10 @@ const configFields: [string, React.ReactNode][] = [
     'The paths forwarded to backends. Defaults to /v1/chat/completions, /v1/completions and /v1/embeddings; anything else under /v1/ gets 404, so a backend\'s admin or file routes are never reachable through the gateway.',
   ],
   [
+    'tracing.otlp_endpoint, .headers, .sample_ratio, .service_name',
+    'Send OpenTelemetry traces to an OTLP/HTTP collector, for example http://otel-collector:4318. Each request continues the caller\'s traceparent and records the model, queue wait, fallback and token counts; each backend attempt is a child span, and the backend receives a traceparent pointing at it. sample_ratio (default 1) applies to traces inferoute starts. Off by default, in which case a client\'s traceparent passes through untouched.',
+  ],
+  [
     'max_concurrent_requests, queue_size, queue_timeout',
     'Requests handled at once (default 1024). Past that, up to queue_size requests wait (default 0, refuse at once) for at most queue_timeout (default 10s). The highest key priority goes first, and callers take turns within a priority. A full queue drops its newest lowest-priority waiter to make room for a higher-priority request.',
   ],

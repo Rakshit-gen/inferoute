@@ -62,6 +62,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	shutdownTracing, err := setupTracing(ctx, cfg.Tracing)
+	if err != nil {
+		log.Fatalf("inferouted: tracing: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownTracing(ctx)
+	}()
+	if cfg.Tracing.OTLPEndpoint != "" {
+		log.Printf("inferouted: exporting traces (sample ratio %.2f)", *cfg.Tracing.SampleRatio)
+	}
+
 	disc := newDiscoverer()
 	specs := disc.expand(ctx, cfg.Backends)
 	pool, err := buildPool(ctx, cfg, specs, nil)
@@ -225,7 +238,7 @@ func withCORS(h http.Handler, allowed []string) http.Handler {
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Inferoute-Cache, X-Inferoute-Backend, X-Request-Id, Retry-After")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Inferoute-Cache, X-Inferoute-Backend, X-Inferoute-Fallback, X-Request-Id, Retry-After")
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			w.Header().Add("Vary", "Access-Control-Request-Headers")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

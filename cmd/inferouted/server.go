@@ -18,6 +18,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	site "github.com/Rakshit-gen/inferoute/docs/site"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Rakshit-gen/inferoute/internal/apiauth"
 	"github.com/Rakshit-gen/inferoute/internal/apierr"
 	"github.com/Rakshit-gen/inferoute/internal/backend"
@@ -278,6 +284,8 @@ func (w *statusWriter) Flush() {
 // Unwrap lets http.ResponseController reach the connection.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+var tracer = otel.Tracer("github.com/Rakshit-gen/inferoute/cmd/inferouted")
+
 var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // withRequestLog assigns a request id and writes one access-log line per
@@ -296,14 +304,31 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 		if token := apiauth.Bearer(r); token != "" {
 			caller = apiauth.Fingerprint(token)[:12]
 		}
+		switch r.URL.Path {
+		case "/healthz", "/readyz", "/metrics":
+			h.ServeHTTP(sw, r) // probes and scrapes: no log line, no span
+			return
+		}
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracer.Start(ctx, r.Method, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(
+			attribute.String("http.request.method", r.Method),
+			attribute.String("url.path", r.URL.Path),
+			attribute.String("inferoute.request_id", id),
+		))
+		r = r.WithContext(ctx)
 		defer func() {
-			switch r.URL.Path {
-			case "/healthz", "/readyz", "/metrics":
-				return
+			span.SetAttributes(attribute.Int("http.response.status_code", sw.status))
+			if sw.status >= 500 {
+				span.SetStatus(codes.Error, http.StatusText(sw.status))
 			}
-			slog.Info("request", "id", id, "method", r.Method, "path", r.URL.Path, "status", sw.status,
+			span.End()
+			attrs := []any{"id", id, "method", r.Method, "path", r.URL.Path, "status", sw.status,
 				"duration_ms", time.Since(start).Milliseconds(), "client", ratelimit.ClientIP(r, trusted),
-				"backend", w.Header().Get("X-Inferoute-Backend"), "caller", caller)
+				"backend", w.Header().Get("X-Inferoute-Backend"), "caller", caller}
+			if sc := span.SpanContext(); sc.IsValid() {
+				attrs = append(attrs, "trace_id", sc.TraceID().String())
+			}
+			slog.Info("request", attrs...)
 		}()
 		h.ServeHTTP(sw, r)
 	})

@@ -23,6 +23,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Rakshit-gen/inferoute/internal/admission"
 	"github.com/Rakshit-gen/inferoute/internal/apiauth"
 	"github.com/Rakshit-gen/inferoute/internal/apierr"
@@ -209,7 +215,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
-		metrics.QueueWait.Observe(time.Since(queuedAt).Seconds())
+		waited := time.Since(queuedAt)
+		metrics.QueueWait.Observe(waited.Seconds())
+		trace.SpanFromContext(r.Context()).SetAttributes(attribute.Float64("inferoute.queue_wait_ms", float64(waited.Microseconds())/1000))
 	}
 	maxInflight := h.perCaller.max
 	if policy != nil && policy.MaxConcurrent > 0 {
@@ -274,6 +282,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if policy.AllowsModel(fb) && pool.HealthyFor(fb) {
 				metrics.Fallbacks.WithLabelValues(model, fb).Inc()
 				w.Header().Set("X-Inferoute-Fallback", model+" -> "+fb)
+				trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("inferoute.fallback_from", model))
 				model = fb
 				body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
 				break
@@ -281,6 +290,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defer metrics.ObserveDuration(model, start)
+	span := trace.SpanFromContext(r.Context())
+	span.SetAttributes(attribute.String("gen_ai.request.model", model), attribute.Bool("gen_ai.request.stream", parsed.Stream))
 
 	var prefixes []uint64
 	var anchor int
@@ -531,6 +542,10 @@ func (h *Handler) recordUsage(r *http.Request, model, backendName string, res ou
 	} else if id := apiauth.Identity(r.Context()); id != "" {
 		label = id[:12]
 	}
+	trace.SpanFromContext(r.Context()).SetAttributes(
+		attribute.Int64("gen_ai.usage.input_tokens", res.tokens.Prompt),
+		attribute.Int64("gen_ai.usage.output_tokens", res.tokens.Completion),
+	)
 	metrics.Tokens.WithLabelValues(model, backendName, label, "prompt").Add(float64(res.tokens.Prompt))
 	metrics.Tokens.WithLabelValues(model, backendName, label, "completion").Add(float64(res.tokens.Completion))
 	return res.tokens.Prompt + res.tokens.Completion
@@ -748,7 +763,28 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 
 	// One watchdog cancels the attempt: first if headers take too long, then
 	// whenever the stream goes quiet.
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, span := tracer.Start(r.Context(), operation(r.URL.Path)+" "+model, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
+		attribute.String("gen_ai.request.model", model),
+		attribute.String("inferoute.backend", b.Name),
+		attribute.String("server.address", b.URL.Hostname()),
+	))
+	defer func() {
+		if res.status != 0 {
+			span.SetAttributes(attribute.Int("http.response.status_code", res.status))
+		}
+		switch {
+		case res.timedOut:
+			span.SetStatus(codes.Error, "upstream timeout")
+		case res.broken:
+			span.SetStatus(codes.Error, "stream broken")
+		case !res.wrote && !res.sent:
+			span.SetStatus(codes.Error, "backend refused")
+		case res.status >= 500:
+			span.SetStatus(codes.Error, http.StatusText(res.status))
+		}
+		span.End()
+	}()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var fired, wroteRequest atomic.Bool
 	watchdog := time.AfterFunc(h.UpstreamTimeout, func() { fired.Store(true); cancel() })
@@ -762,6 +798,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 		return outcome{}
 	}
 	req.Header = upstreamHeaders(r.Header)
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	if b.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+b.APIKey)
 	}
@@ -877,6 +914,22 @@ func (h *Handler) BudgetFor(p *apiauth.Policy) int64 {
 		return p.BudgetTokens
 	}
 	return h.BudgetTokens
+}
+
+var tracer = otel.Tracer("github.com/Rakshit-gen/inferoute/internal/proxy")
+
+// operation names a proxied path the way OpenTelemetry's GenAI
+// conventions do, for span names.
+func operation(path string) string {
+	switch {
+	case strings.HasSuffix(path, "/chat/completions"):
+		return "chat"
+	case strings.HasSuffix(path, "/completions"):
+		return "text_completion"
+	case strings.HasSuffix(path, "/embeddings"):
+		return "embeddings"
+	}
+	return "request"
 }
 
 // callerLimit caps requests in flight per caller. Zero max means no cap.
