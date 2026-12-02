@@ -48,16 +48,41 @@ func TestMeterWithoutUsage(t *testing.T) {
 	}
 }
 
-func TestMeterGivesUpOnOversizedBody(t *testing.T) {
+// A response with logprobs easily passes a megabyte. Its usage is at the
+// end, and losing it would leave the generation unbilled.
+func TestMeterFindsUsageAfterAHugeBody(t *testing.T) {
 	m := NewMeter("application/json")
-	m.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1},"pad":"`))
-	m.Write([]byte(strings.Repeat("x", maxMetered)))
-	m.Write([]byte(`"}`))
-	if _, ok := m.Tokens(); ok {
-		t.Fatal("oversized body was metered")
+	m.Write([]byte(`{"pad":"`))
+	for range 100 {
+		m.Write([]byte(strings.Repeat("x", maxMetered/10)))
+		if cap(m.buf) > 3*maxMetered {
+			t.Fatalf("meter holds %d bytes", cap(m.buf))
+		}
 	}
-	if len(m.buf) != 0 {
-		t.Fatal("oversized body is still held")
+	m.Write([]byte(`","usage":{"prompt_tokens":1,"completion_tokens":9}}`))
+	if got, ok := m.Tokens(); !ok || got != (Tokens{1, 9}) {
+		t.Fatalf("got %+v %v", got, ok)
+	}
+}
+
+// Text too long to decode is estimated by its size, not at nothing.
+func TestMeterEstimatesWhatItCannotHold(t *testing.T) {
+	for _, ct := range []string{"application/json", "text/event-stream"} {
+		m := NewMeter(ct)
+		for range 3 {
+			m.Write([]byte(strings.Repeat("x", maxMetered)))
+		}
+		if got := m.CompletionEstimate(); got < maxMetered/4 {
+			t.Fatalf("%s: estimate %d for 3 MB of output", ct, got)
+		}
+	}
+}
+
+func TestMeterSkipsUsageThatIsNotAnObject(t *testing.T) {
+	m := NewMeter("application/json")
+	m.Write([]byte(`{"usage":{"prompt_tokens":3,"completion_tokens":4},"kind":"usage","x":{"usage":null}}`))
+	if got, ok := m.Tokens(); !ok || got != (Tokens{3, 4}) {
+		t.Fatalf("got %+v %v", got, ok)
 	}
 }
 
@@ -188,22 +213,18 @@ func TestRedisBudgetFailsClosed(t *testing.T) {
 	}
 }
 
-// Tokens counted per instance during an outage are written to Redis once it
-// is back, so the shared count does not forget them.
+// Tokens counted per instance during an outage reach Redis once it is back,
+// without any further request to trigger it.
 func TestRedisOutageCountsAreWrittenBack(t *testing.T) {
-	if !redisUp(t) {
-		t.Skip("no redis")
-	}
-	key := "writeback-" + time.Now().Format(time.RFC3339Nano)
-	b, _ := NewRedis("localhost:6379", time.Hour, 0)
-	b.downUntil.Store(time.Now().Add(time.Hour).UnixNano()) // simulate an outage
-	spend(t, b, key, 70)
-	b.downUntil.Store(1) // the outage ended a while ago
-	if got := b.Used(key); got != 0 {
-		t.Fatalf("the first call after recovery reads %d, want the pre-flush 0", got)
-	}
-	if got := b.Used(key); got != 70 {
-		t.Fatalf("after recovery redis has %d, want 70", got)
+	l := newFaultyLink(t)
+	r, key := replica(t, l.addr), uniqueKey("writeback")
+	l.set(linkDown)
+	spend(t, r, key, 70)
+	l.set(linkUp)
+	for deadline := time.Now().Add(5 * time.Second); truth(t, r, key) != 70; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("redis has %d, want 70", truth(t, r, key))
+		}
 	}
 }
 
