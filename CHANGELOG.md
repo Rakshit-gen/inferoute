@@ -45,6 +45,9 @@ Fixed:
   the store hung.
 - A reload switched backends, aliases and fallbacks one after another, so a
   request could see a mix.
+- Dashboard: a gateway could answer with HTML that ran on the dashboard's
+  origin, and changing a connection's address sent its stored key to the new
+  host. The key must now be entered again.
 - Budget counts and cache writes still pending when the shutdown grace period
   ran out were lost.
 

@@ -185,3 +185,19 @@ export function textField(value: unknown, label: string, max: number): string {
   if (text.length > max) throw new ValidationError(`${label} is too long`)
   return text
 }
+
+/**
+ * Content headers for a gateway's response served from this origin. A
+ * gateway is someone else's server, so nothing it sends may render as a
+ * page here: any type but the ones the dashboard reads becomes plain text.
+ */
+export function contentHeaders(type: string | null): Record<string, string> {
+  const base = (type ?? 'application/json').split(';')[0].trim().toLowerCase()
+  const safe = ['application/json', 'text/event-stream', 'text/plain'].includes(base) ? base : 'text/plain'
+  return { 'content-type': `${safe}; charset=utf-8`, 'x-content-type-options': 'nosniff' }
+}
+
+/** Whether a key stored for one gateway address may be sent to another. */
+export function sameGateway(a: string, b: string): boolean {
+  return new URL(a).origin === new URL(b).origin
+}

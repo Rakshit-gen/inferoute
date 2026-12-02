@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { withGateway, gatewayFetch } from '@/lib/gateway-proxy'
-import { readLimited } from '@/lib/guards'
+import { contentHeaders, readLimited } from '@/lib/guards'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,9 +24,7 @@ export function POST(req: NextRequest) {
       body: payload,
       signal: abort.signal,
     }).finally(() => clearTimeout(timer))
-    const headers = new Headers({
-      'content-type': upstream.headers.get('content-type') ?? 'application/json',
-    })
+    const headers = new Headers(contentHeaders(upstream.headers.get('content-type')))
     for (const h of PASS_THROUGH) {
       const v = upstream.headers.get(h)
       if (v) headers.set(h, v)

@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'crypto'
 import { auth, clerkClient } from '@clerk/nextjs/server'
-import { assertPublicGateway, gatewayUrl, textField, ValidationError } from './guards'
+import { assertPublicGateway, gatewayUrl, sameGateway, textField, ValidationError } from './guards'
 import { open, seal } from './secret-box'
 
 export interface Connection {
@@ -150,13 +150,20 @@ export async function updateConnection(
   const conn = data.connections.find((c) => c.id === id)
   if (!conn) throw new ValidationError('unknown connection', 404)
   if (patch.name !== undefined) conn.name = textField(patch.name, 'name', MAX_NAME) || conn.name
+  // null clears the key; undefined or blank leaves it; a string sets it
+  const newKey = patch.apiKey == null ? undefined : textField(patch.apiKey, 'apiKey', MAX_API_KEY) || undefined
   if (patch.url !== undefined) {
-    conn.url = gatewayUrl(textField(patch.url, 'url', MAX_URL))
-    await assertPublicGateway(conn.url)
+    const url = gatewayUrl(textField(patch.url, 'url', MAX_URL))
+    await assertPublicGateway(url)
+    // Nobody can read a stored key back, so changing the address must not
+    // send it to a server of the editor's choice either.
+    if (conn.apiKey && !newKey && patch.apiKey !== null && !sameGateway(conn.url, url)) {
+      throw new ValidationError('enter the API key again to change the gateway address')
+    }
+    conn.url = url
   }
-  // null clears the key; undefined leaves it; a string sets it
   if (patch.apiKey === null) conn.apiKey = undefined
-  else if (patch.apiKey !== undefined) conn.apiKey = textField(patch.apiKey, 'apiKey', MAX_API_KEY) || conn.apiKey
+  else if (newKey) conn.apiKey = newKey
   await saveTenant(data)
   return conn
 }
