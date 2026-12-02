@@ -765,31 +765,42 @@ func retryable(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
 
-// sendBody makes body req's body. sent is set once the transport has taken
-// all of it. From then on the backend may have the request, even if the
-// transport goes on to report an error.
-func sendBody(req *http.Request, body []byte, sent *atomic.Bool) {
-	req.ContentLength = int64(len(body))
-	req.GetBody = func() (io.ReadCloser, error) {
-		// The transport only starts over, on a new connection, when nothing
-		// of the first try got through.
-		sent.Store(false)
-		return io.NopCloser(&watchedReader{bytes.NewReader(body), sent}), nil
-	}
-	req.Body, _ = req.GetBody()
+// delivery follows one request through http.Transport to answer whether the
+// backend may have all of it. The transport can use several connections for
+// one request, and can return an error before the goroutine writing the
+// request has said how far it got.
+type delivery struct {
+	conns, writes atomic.Int32
+	complete      atomic.Bool
 }
 
-type watchedReader struct {
-	r    *bytes.Reader
-	done *atomic.Bool
+func (d *delivery) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { d.conns.Add(1) },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				d.complete.Store(true)
+			}
+			d.writes.Add(1)
+		},
+	}
 }
 
-func (w *watchedReader) Read(p []byte) (int, error) {
-	n, err := w.r.Read(p)
-	if w.r.Len() == 0 {
-		w.done.Store(true)
+func (d *delivery) connected() bool { return d.conns.Load() > 0 }
+
+// sent reports, once the transport has failed, whether the backend may have
+// the request. If that stays unclear the answer is yes.
+func (d *delivery) sent() bool {
+	for range 100 {
+		if d.complete.Load() {
+			return true
+		}
+		if d.writes.Load() >= d.conns.Load() {
+			return d.complete.Load() // set before writes, so read after it
+		}
+		time.Sleep(time.Millisecond)
 	}
-	return n, err
+	return true
 }
 
 // forward sends the request to b and streams the response to w. Unless wrote
@@ -825,18 +836,16 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var fired, sent, connected atomic.Bool
+	var fired atomic.Bool
+	var sending delivery
 	watchdog := time.AfterFunc(h.UpstreamTimeout, func() { fired.Store(true); cancel() })
 	defer watchdog.Stop()
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
-	})
+	ctx = httptrace.WithClientTrace(ctx, sending.trace())
 
-	req, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return outcome{}
 	}
-	sendBody(req, body, &sent)
 	req.Header = upstreamHeaders(r.Header)
 	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	if b.APIKey != "" {
@@ -851,10 +860,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	sentAt := time.Now()
 	resp, err := h.Client.Do(req)
 	if err != nil {
-		if sent.Load() && fired.Load() {
+		res := outcome{sent: sending.sent(), timedOut: fired.Load(), connected: sending.connected()}
+		if res.sent && res.timedOut {
 			b.ObserveLatency(time.Since(sentAt)) // a hung backend must not look fast
 		}
-		return outcome{sent: sent.Load(), timedOut: fired.Load(), connected: connected.Load()}
+		return res
 	}
 	defer resp.Body.Close()
 
