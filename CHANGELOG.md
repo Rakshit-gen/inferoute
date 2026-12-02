@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-02)
 
 - `least_latency` load balancing: peak-EWMA of time to first byte, weighted
   by queued requests, picked by power of two choices.
