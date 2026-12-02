@@ -28,8 +28,8 @@
   spaces and line breaks around its JSON (found by fuzzing).
 - OpenTelemetry tracing over OTLP/HTTP (`tracing.otlp_endpoint`). Requests
   continue the caller's `traceparent`, each backend attempt is a child
-  span, and access logs carry the `trace_id`. The binary is about 6 MB
-  larger for it.
+  span, and access logs carry the `trace_id`. The release binary grows
+  from 16.9 MB to 21.4 MB for it (darwin/arm64).
 - Go 1.26 is now required to build from source (the OpenTelemetry SDK
   needs it).
 - Metrics for time to first byte, gaps between stream chunks, output tokens
