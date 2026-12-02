@@ -28,6 +28,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   image:
+    needs: goreleaser
     runs-on: ubuntu-latest
     permissions:
       contents: read

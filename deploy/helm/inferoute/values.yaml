@@ -14,6 +14,8 @@ config:
   shutdown_drain_delay: 5s
   load_balancing: prefix_affinity
   health_check_path: /health
+  # Request bodies held in memory at once. Keep it well under limits.memory.
+  max_buffered_body_bytes: 67108864 # 64 MiB
   backends:
     - name: vllm-0
       url: http://vllm-0.vllm:8000

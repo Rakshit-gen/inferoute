@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+Fixes from an audit of routing, budgets and hostile input. Behaviour that
+changed:
+
+- A backend's `502` or `504` is relayed, not retried: the engine may have
+  been working on the request, and a retry would pay for it twice. Only
+  connection failures, `429` and `503` are retried. A relayed `504` is
+  charged its reservation, like the gateway's own timeouts.
+- A body that repeats a top-level field, or spells one the gateway reads in
+  another case, gets `400`. `{"model":"big","Model":"small"}` used to get
+  past a key's model allowlist.
+- Backend redirects are not followed; they count as a `502`. Following them
+  sent prompts to whatever host the backend named.
+- `max_buffered_body_bytes` (new, 512 MiB) limits the request bodies held in
+  memory; past it requests get `503`.
+- A caller at its concurrency limit gets `429` at once instead of after
+  queueing. Queued requests count towards that limit.
+- Encrypted cache entries from earlier versions are no longer readable, and
+  the query string is part of the cache key, so the cache starts cold.
+
+Fixed:
+
+- Redis budgets: a reservation or settlement whose reply was lost was
+  charged twice. A Redis that lost its data left negative counts. An outage
+  gave every caller a fresh budget on every replica. One huge `max_tokens`
+  overflowed the shared count and made Redis look down.
+- `n`, `best_of` and lists of prompts were reserved as one answer. A response
+  over 1 MiB was charged only its prompt.
+- An `Idempotency-Key` header made Go's HTTP client resend a generation when
+  the connection broke.
+- A client that stopped reading held its slot for good. It is now dropped
+  after at most twice `stream_idle_timeout`.
+- A request the backend hung up on could eject the only backend for a model
+  for 15 seconds.
+- An 8 MB body could take 4 GB of allocations to parse.
+- With one backend down, `round_robin` and `least_pending` gave its whole
+  share to one neighbour. `least_latency` never retried a backend after one
+  slow response.
+- Bad API keys from an address locked out valid keys from the same address.
+- The cache stored cut-off streams and errors sent with status 200, ignored
+  message fields such as `name`, and cost a timeout on every request while
+  the store hung.
+- A reload switched backends, aliases and fallbacks one after another, so a
+  request could see a mix.
+- Budget counts and cache writes still pending when the shutdown grace period
+  ran out were lost.
+
+
 ## 0.3.0 (2026-12-02)
 
 - `least_latency` load balancing: peak-EWMA of time to first byte, weighted
