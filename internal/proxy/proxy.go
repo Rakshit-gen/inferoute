@@ -74,30 +74,41 @@ type Handler struct {
 	paths     pathSet
 
 	retries retryBudget // caps retries to a share of traffic
+	bodies  bodyBudget  // caps memory held by request bodies
+	active  atomic.Int64
 
 	admit    *admission.Queue // nil means no concurrency limit
 	stores   chan struct{}    // limits concurrent background cache writes
 	storesWG sync.WaitGroup
 
-	pool    atomic.Pointer[backend.Pool]
-	aliases atomic.Pointer[map[string]string] // requested model -> model backends actually serve
-	// fallbacks lists, per served model, the models to use instead while
-	// it has no healthy backend.
-	fallbacks atomic.Pointer[map[string][]string]
+	routes   atomic.Pointer[Routes]
+	routesMu sync.Mutex // serializes the setters that change part of routes
+}
+
+// Routes is everything that decides where a model goes. A request reads it
+// once, so a reload never shows it half of the old config and half of the
+// new one.
+type Routes struct {
+	Pool *backend.Pool
+	// Aliases maps a requested model to the one backends actually serve.
+	Aliases map[string]string
+	// Fallbacks lists, per served model, the models to use instead while it
+	// has no healthy backend.
+	Fallbacks map[string][]string
 }
 
 func New(pool *backend.Pool) *Handler {
-	// http.DefaultTransport keeps only 2 idle connections per host. A
-	// gateway funnels every request for a model at a handful of backends,
-	// so under concurrent load that cap turns almost every request into a
-	// fresh TCP (and TLS) handshake — connection churn, latency, and
-	// ephemeral-port pressure. Raise the idle pool to match how this is
-	// actually used; keep the transport's own timeouts modest so a dead
-	// backend fails fast enough to retry another.
+	// http.DefaultTransport keeps only 2 idle connections per host, and a
+	// gateway sends everything to a handful of hosts. The idle pool covers
+	// the default max_concurrent_requests, or bursts would close connections
+	// and redial them moments later.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConns = 256
-	transport.MaxIdleConnsPerHost = 64
-	transport.IdleConnTimeout = 90 * time.Second
+	transport.MaxIdleConns = 0 // no limit beyond the one per host
+	transport.MaxIdleConnsPerHost = 1024
+	// Shorter than the 5s after which uvicorn (vLLM, SGLang) closes an idle
+	// connection, so a request is not sent down one as the server closes it.
+	// That failure cannot be told from a crash and is not retried.
+	transport.IdleConnTimeout = 4 * time.Second
 	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = 5 * time.Second
 
@@ -105,15 +116,17 @@ func New(pool *backend.Pool) *Handler {
 		MaxBodyBytes:      DefaultMaxBodyBytes,
 		UpstreamTimeout:   5 * time.Minute, // non-streaming generations send headers last
 		StreamIdleTimeout: 2 * time.Minute,
-		Client:            &http.Client{Transport: transport},
+		Client:            &http.Client{Transport: transport, CheckRedirect: noRedirects},
 		stores:            make(chan struct{}, maxCacheWrites),
 	}
-	h.pool.Store(pool)
-	empty := map[string]string{}
-	h.aliases.Store(&empty)
-	h.fallbacks.Store(&map[string][]string{})
+	h.routes.Store(&Routes{Pool: pool})
 	return h
 }
+
+// SetMaxBufferedBytes limits the request bodies held in memory at once to n
+// bytes in total; requests past it get 503. n <= 0 removes the limit. Call
+// it before serving.
+func (h *Handler) SetMaxBufferedBytes(n int64) { h.bodies.max = max(n, 0) }
 
 // SetMaxConcurrent limits requests handled at once to n, with up to
 // queueSize more waiting at most maxWait for a slot; n <= 0 removes the
@@ -133,25 +146,43 @@ func (h *Handler) Queued() int {
 	return h.admit.Waiting()
 }
 
-// SetPool atomically swaps the backend pool a running Handler routes
-// against, so it can pick up config changes (e.g. a SIGHUP reload) without
-// disrupting in-flight requests.
-func (h *Handler) SetPool(pool *backend.Pool) { h.pool.Store(pool) }
+// SetRoutes replaces the pool, aliases and fallbacks together, without
+// disturbing requests in flight.
+func (h *Handler) SetRoutes(r Routes) {
+	h.routesMu.Lock()
+	defer h.routesMu.Unlock()
+	h.routes.Store(&r)
+}
+
+func (h *Handler) changeRoutes(change func(*Routes)) {
+	h.routesMu.Lock()
+	defer h.routesMu.Unlock()
+	r := *h.routes.Load()
+	change(&r)
+	h.routes.Store(&r)
+}
+
+// SetPool replaces only the backend pool.
+func (h *Handler) SetPool(pool *backend.Pool) { h.changeRoutes(func(r *Routes) { r.Pool = pool }) }
+
+// SetAliases replaces only the requested-model to served-model map.
+func (h *Handler) SetAliases(m map[string]string) { h.changeRoutes(func(r *Routes) { r.Aliases = m }) }
+
+// SetFallbacks replaces only the model fallbacks.
+func (h *Handler) SetFallbacks(m map[string][]string) {
+	h.changeRoutes(func(r *Routes) { r.Fallbacks = m })
+}
 
 // CurrentPool returns the pool currently in use, for introspection.
-func (h *Handler) CurrentPool() *backend.Pool { return h.pool.Load() }
+func (h *Handler) CurrentPool() *backend.Pool { return h.routes.Load().Pool }
 
-// SetAliases atomically swaps the requested-model -> served-model map.
-func (h *Handler) SetAliases(aliases map[string]string) { h.aliases.Store(&aliases) }
-
-// SetFallbacks replaces the model fallbacks; safe to call while serving.
-func (h *Handler) SetFallbacks(fallbacks map[string][]string) { h.fallbacks.Store(&fallbacks) }
-
-// Aliases returns the current requested-model -> served-model map, for
+// Aliases returns the current requested-model to served-model map, for
 // introspection.
-func (h *Handler) Aliases() map[string]string { return *h.aliases.Load() }
+func (h *Handler) Aliases() map[string]string { return h.routes.Load().Aliases }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.active.Add(1)
+	defer h.active.Add(-1)
 	start := time.Now()
 	// Only listed endpoints reach a backend, and only by their plain
 	// spelling: an escaped or dotted path could reach a different route on
@@ -170,16 +201,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A deadline on the body alone: http.Server.ReadTimeout would also cancel
 	// the request while a slow generation is running.
 	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{}) // one may be left from this connection's last response
 	_ = rc.SetReadDeadline(time.Now().Add(bodyReadTimeout))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.MaxBodyBytes))
+	body, releaseBody, err := h.bodies.read(http.MaxBytesReader(w, r.Body, h.MaxBodyBytes), min(r.ContentLength, h.MaxBodyBytes))
+	defer releaseBody()
 	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		switch {
+		case errors.As(err, &tooLarge):
 			apierr.Write(w, http.StatusRequestEntityTooLarge, apierr.InvalidRequest, "request_too_large", "request body is too large")
-			return
+		case errors.Is(err, errTooManyBodies):
+			metrics.Rejected.WithLabelValues("body_memory").Inc()
+			w.Header().Set("Retry-After", "1")
+			apierr.Write(w, http.StatusServiceUnavailable, apierr.Server, "overloaded", "the gateway is holding too many request bodies")
+		default:
+			apierr.Write(w, http.StatusBadRequest, apierr.InvalidRequest, "invalid_body", "could not read the request body")
 		}
-		apierr.Write(w, http.StatusBadRequest, apierr.InvalidRequest, "invalid_body", "could not read the request body")
 		return
 	}
 	r.Body.Close()
@@ -193,6 +231,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Budget == nil {
 		budget = 0
 	}
+	// Before the queue: a caller at its own limit must not take up a place
+	// in it, or a gateway slot, only to be refused.
+	maxInflight := h.perCaller.max
+	if policy != nil && policy.MaxConcurrent > 0 {
+		maxInflight = policy.MaxConcurrent
+	}
+	if !h.perCaller.acquire(caller, maxInflight) {
+		metrics.Rejected.WithLabelValues("caller_concurrency").Inc()
+		w.Header().Set("Retry-After", "1")
+		apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_concurrent_requests", "too many requests in flight for this caller")
+		return
+	}
+	defer h.perCaller.release(caller, maxInflight)
 	if h.admit != nil {
 		var priority int
 		if policy != nil {
@@ -220,97 +271,69 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metrics.QueueWait.Observe(waited.Seconds())
 		trace.SpanFromContext(r.Context()).SetAttributes(attribute.Float64("inferoute.queue_wait_ms", float64(waited.Microseconds())/1000))
 	}
-	maxInflight := h.perCaller.max
-	if policy != nil && policy.MaxConcurrent > 0 {
-		maxInflight = policy.MaxConcurrent
-	}
-	if !h.perCaller.acquire(caller, maxInflight) {
-		metrics.Rejected.WithLabelValues("caller_concurrency").Inc()
-		w.Header().Set("Retry-After", "1")
-		apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_concurrent_requests", "too many requests in flight for this caller")
-		return
-	}
-	defer h.perCaller.release(caller, maxInflight)
 
-	var parsed struct {
-		Model               string          `json:"model"`
-		Messages            json.RawMessage `json:"messages"`
-		Prompt              json.RawMessage `json:"prompt"`
-		Input               json.RawMessage `json:"input"`
-		MaxTokens           *int64          `json:"max_tokens"`
-		MaxCompletionTokens *int64          `json:"max_completion_tokens"`
-		Stream              bool            `json:"stream"`
-		StreamOptions       struct {
-			IncludeUsage bool `json:"include_usage"`
-		} `json:"stream_options"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Model == "" {
-		apierr.Write(w, http.StatusBadRequest, apierr.InvalidRequest, "invalid_body", `request body must be JSON with a "model" field`)
+	q, err := parseRequest(body)
+	if err != nil {
+		apierr.Write(w, http.StatusBadRequest, apierr.InvalidRequest, "invalid_body", err.Error())
 		return
 	}
-	model := parsed.Model
-	if alias, ok := (*h.aliases.Load())[model]; ok {
-		model = alias
+	routes := h.routes.Load()
+	model := q.model
+	if alias, ok := routes.Aliases[model]; ok {
 		// The backend needs to see the resolved model name, not the alias
 		// the client asked for.
-		body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
+		model = alias
+		q.setModel(model)
 	}
-	if (h.StreamUsage || budget > 0) && parsed.Stream && !parsed.StreamOptions.IncludeUsage {
+	if (h.StreamUsage || budget > 0) && q.stream {
 		// A budget needs every stream metered, so it turns this on too.
-		body = setField(body, func(f map[string]json.RawMessage) {
-			var opts map[string]json.RawMessage
-			_ = json.Unmarshal(f["stream_options"], &opts)
-			if opts == nil {
-				opts = map[string]json.RawMessage{}
-			}
-			opts["include_usage"] = json.RawMessage("true")
-			f["stream_options"], _ = json.Marshal(opts)
-		})
+		q.askForUsage()
 	}
 	if !policy.AllowsModel(model) {
 		metrics.Rejected.WithLabelValues("model_not_allowed").Inc()
-		apierr.Write(w, http.StatusForbidden, apierr.Permission, "model_not_allowed", "this API key may not use model "+strconv.Quote(parsed.Model))
+		apierr.Write(w, http.StatusForbidden, apierr.Permission, "model_not_allowed", "this API key may not use model "+strconv.Quote(q.model))
 		return
 	}
-	pool := h.pool.Load()
+	pool := routes.Pool
 	if !pool.Serves(model) {
 		metrics.RequestsTotal.WithLabelValues("unknown", "none", "404").Inc()
 		apierr.Write(w, http.StatusNotFound, apierr.InvalidRequest, "model_not_found", "no backend serves this model")
 		return
 	}
-	if fbs := (*h.fallbacks.Load())[model]; len(fbs) > 0 && !pool.HealthyFor(model) {
+	if fbs := routes.Fallbacks[model]; len(fbs) > 0 && !pool.HealthyFor(model) {
 		for _, fb := range fbs {
 			if policy.AllowsModel(fb) && pool.HealthyFor(fb) {
 				metrics.Fallbacks.WithLabelValues(model, fb).Inc()
 				w.Header().Set("X-Inferoute-Fallback", model+" -> "+fb)
 				trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("inferoute.fallback_from", model))
 				model = fb
-				body = setField(body, func(f map[string]json.RawMessage) { f["model"], _ = json.Marshal(model) })
+				q.setModel(model)
 				break
 			}
 		}
 	}
+	body = q.bytes(body)
 	defer metrics.ObserveDuration(model, start)
 	span := trace.SpanFromContext(r.Context())
-	span.SetAttributes(attribute.String("gen_ai.request.model", model), attribute.Bool("gen_ai.request.stream", parsed.Stream))
+	span.SetAttributes(attribute.String("gen_ai.request.model", model), attribute.Bool("gen_ai.request.stream", q.stream))
 
 	var prefixes []uint64
 	var anchor int
 	if pool.Strategy() == backend.PrefixAffinity {
-		prefixes, anchor = messagePrefixes(parsed.Messages)
+		prefixes, anchor = messagePrefixes(q.messages)
 	}
 
 	var messages []cache.Message
 	cacheable := false
-	if h.Cache != nil && !bypassesCache(r) && !usesTools(body) {
-		messages, cacheable = cache.ParseMessages(parsed.Messages)
+	if h.Cache != nil && !bypassesCache(r) && !q.usesTools() {
+		messages, cacheable = cache.ParseMessages(q.messages)
 	}
 	var cacheKey cache.Key
 	var scope string
 	var vector []float32
 	if cacheable {
 		cacheKey = cache.NewKey(messages)
-		scope = h.cacheScope(r, body)
+		scope = h.cacheScope(r, q)
 		if found, err := h.Cache.Lookup(r.Context(), scope, cacheKey); errors.Is(err, cache.ErrUnavailable) {
 			cacheable = false // don't queue writes against a cache that is down
 			metrics.CacheLookups.WithLabelValues("skipped").Inc()
@@ -322,6 +345,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", found.ContentType)
 			w.Header().Set("X-Inferoute-Cache", "hit")
 			w.Header().Set("X-Inferoute-Backend", "cache")
+			_ = rc.SetWriteDeadline(time.Now().Add(h.StreamIdleTimeout))
 			w.Write(freshIDs(found.Body))
 			metrics.RequestsTotal.WithLabelValues(model, "cache", "200").Inc()
 			return
@@ -333,17 +357,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Budgets charge an estimate up front, atomically, so concurrent requests
 	// cannot all pass a check that only one of them fits under; the charge
 	// is replaced by the real usage when the request ends.
-	promptEstimate := usage.EstimateTokens(int64(len(parsed.Messages) + len(parsed.Prompt) + len(parsed.Input)))
+	promptEstimate := q.promptEstimate()
 	var charge int64   // what the request is settled at; 0 unless a backend did work
 	var reserved int64 // the up-front charge, kept when the real cost is unknowable
 	if budget > 0 {
-		completion := h.DefaultReserve
-		if parsed.MaxCompletionTokens != nil {
-			completion = *parsed.MaxCompletionTokens
-		} else if parsed.MaxTokens != nil {
-			completion = *parsed.MaxTokens
-		}
-		resv, ok, err := h.Budget.Reserve(caller, promptEstimate+max(0, completion), budget)
+		n := promptEstimate + q.completionLimit(r.URL.Path, h.DefaultReserve)
+		resv, ok, err := h.Budget.Reserve(caller, n, budget)
 		if err != nil {
 			metrics.Rejected.WithLabelValues("token_budget_unavailable").Inc()
 			w.Header().Set("Retry-After", "1")
@@ -368,10 +387,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var tried []*backend.Backend
 	var failure *upstreamFailure
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if attempt > 0 && !h.retries.take() {
-			metrics.Rejected.WithLabelValues("retry_budget").Inc()
-			break // retrying everything would multiply load on a struggling fleet
-		}
 		b, release, err := pool.NextFor(model, prefixes, anchor, tried...)
 		if err != nil {
 			if attempt > 0 {
@@ -383,12 +398,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if attempt > 0 && !h.retries.take() {
+			release()
+			metrics.Rejected.WithLabelValues("retry_budget").Inc()
+			break // retrying everything would multiply load on a struggling fleet
+		}
+
 		tried = append(tried, b)
-		res := h.forward(w, r, model, b, body, cacheable, budget > 0)
-		release()
+		// If this attempt panics, what it cost is unknown.
+		charge = reserved
+		res := func() outcome {
+			defer release()
+			return h.forward(w, r, model, b, body, cacheable, budget > 0)
+		}()
+		charge = 0
 		if res.wrote {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, strconv.Itoa(res.status)).Inc()
-			charge = h.recordUsage(r, model, b.Name, res, promptEstimate)
+			charge = h.recordUsage(r, model, b.Name, res, promptEstimate, reserved)
 			if res.broken {
 				pool.ReportFailure(b)
 				log.Printf("inferoute: backend %s failed mid-response", b.Name)
@@ -402,7 +428,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				pool.ReportSuccess(b)
 			}
-			if cacheable && res.status == http.StatusOK && len(res.captured) > 0 {
+			if cacheable && res.status == http.StatusOK && replayable(res.contentType, res.captured) {
 				select {
 				case h.stores <- struct{}{}:
 					h.storesWG.Go(func() {
@@ -426,11 +452,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			metrics.RequestsTotal.WithLabelValues(model, b.Name, "499").Inc()
 			return
 		}
-		if res.sent {
+		if res.sent || res.timedOut {
 			// The backend has the request and may be generating. Retrying
 			// would pay for the generation twice, and a slow answer says
-			// nothing about the host, so it stays in rotation.
+			// nothing about the host, so it stays in rotation. One that did
+			// not even take the request in all that time is not well.
 			if res.timedOut {
+				if !res.sent {
+					pool.ReportFailure(b)
+				}
 				metrics.RequestsTotal.WithLabelValues(model, b.Name, "504").Inc()
 				w.Header().Set("X-Inferoute-Backend", b.Name)
 				apierr.Write(w, http.StatusGatewayTimeout, apierr.Server, "upstream_timeout", "backend "+b.Name+" did not respond within upstream_timeout")
@@ -448,6 +478,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if res.failure.status != http.StatusTooManyRequests { // 429 means busy, not broken
 				pool.ReportFailure(b)
 			}
+		} else if res.connected {
+			// It hung up while the request was being sent. That can be the
+			// request's doing (too large, say), so it counts like an error.
+			pool.ReportFailure(b)
 		} else {
 			pool.MarkUnhealthy(b) // no connection could be made
 		}
@@ -467,7 +501,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		names[i] = b.Name
 	}
 	metrics.RequestsTotal.WithLabelValues(model, "none", "502").Inc()
-	apierr.Write(w, http.StatusBadGateway, apierr.Server, "all_backends_failed", "could not connect to backends: "+strings.Join(names, ", "))
+	apierr.Write(w, http.StatusBadGateway, apierr.Server, "all_backends_failed", "could not send the request to backends: "+strings.Join(names, ", "))
 }
 
 // retryBudget lets retries add at most retryRatio to the request rate, plus
@@ -503,25 +537,17 @@ func (b *retryBudget) take() bool {
 	return true
 }
 
-// setField rewrites top-level fields of a JSON object body. Other fields
-// keep their bytes; the body is returned unchanged if it is not an object.
-func setField(body []byte, set func(map[string]json.RawMessage)) []byte {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
-		return body
-	}
-	set(fields)
-	if out, err := json.Marshal(fields); err == nil {
-		return out
-	}
-	return body
-}
-
 // recordUsage counts the tokens a response used and returns what to
 // charge for it. A successful response that reported no usage, or was cut
 // off before its usage arrived, is charged an estimate: the prompt plus the
-// text that reached the client. Error responses are free.
-func (h *Handler) recordUsage(r *http.Request, model, backendName string, res outcome, promptEstimate int64) int64 {
+// text that reached the client, or the whole reservation when the text
+// could not be read. Error responses are free, except a 504 from a proxy in
+// front of the engine, which may have generated the answer all the same.
+func (h *Handler) recordUsage(r *http.Request, model, backendName string, res outcome, promptEstimate, reserved int64) int64 {
+	if res.status == http.StatusGatewayTimeout {
+		metrics.Unmetered.WithLabelValues(model, "timeout").Inc()
+		return reserved
+	}
 	if res.status >= 300 {
 		return 0
 	}
@@ -531,11 +557,10 @@ func (h *Handler) recordUsage(r *http.Request, model, backendName string, res ou
 			reason = "truncated"
 		}
 		metrics.Unmetered.WithLabelValues(model, reason).Inc()
-		var completion int64
-		if res.meter != nil {
-			completion = res.meter.CompletionEstimate()
+		if res.meter == nil {
+			return max(reserved, promptEstimate)
 		}
-		return promptEstimate + completion
+		return promptEstimate + res.meter.CompletionEstimate()
 	}
 	label := "anonymous"
 	if p := apiauth.PolicyOf(r.Context()); p != nil && p.Name != "" {
@@ -576,25 +601,45 @@ func upstreamHeaders(in http.Header) http.Header {
 	stripHop(out)
 	out.Del("Cookie")
 	out.Del("Expect")
+	out.Del("Content-Encoding") // likewise: it is plain JSON, whatever the client said
+	// http.Transport resends a POST with one of these headers when its
+	// connection breaks, even after the backend got it. Under a key in lower
+	// case it still goes out but is not recognised.
+	for _, k := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+		if v, ok := out[k]; ok {
+			delete(out, k)
+			out[strings.ToLower(k)] = v
+		}
+	}
 	out.Set("Content-Type", "application/json") // the body was parsed as JSON
 	return out
 }
 
-// copyResponseHeaders adds a backend's end-to-end headers to dst.
+// copyResponseHeaders adds a backend's end-to-end headers to dst, except
+// those the gateway has already set. Alt-Svc would invite clients to go
+// around the gateway.
 func copyResponseHeaders(dst, src http.Header) {
 	src = src.Clone()
 	stripHop(src)
 	src.Del("Set-Cookie")
+	src.Del("Alt-Svc")
 	for k, vs := range src {
 		if strings.HasPrefix(k, "Access-Control-") || strings.HasPrefix(k, "X-Inferoute-") {
+			continue
+		}
+		if _, set := dst[k]; set && k != "Vary" {
 			continue
 		}
 		dst[k] = append(dst[k], vs...)
 	}
 }
 
-// Drain waits for background cache writes to finish or ctx to end.
+// Drain waits for requests to finish settling their budgets and for
+// background cache writes, or for ctx to end.
 func (h *Handler) Drain(ctx context.Context) {
+	for h.active.Load() > 0 && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
 	done := make(chan struct{})
 	go func() { h.storesWG.Wait(); close(done) }()
 	select {
@@ -603,58 +648,16 @@ func (h *Handler) Drain(ctx context.Context) {
 	}
 }
 
-// messagePrefixes hashes each prefix of a chat request's messages, for
-// prefix-affinity routing. A conversation's next turn repeats every earlier
-// message, so its prefixes match the ones its previous turn was routed with.
-// messagePrefixes hashes every prefix of a messages array, and returns the
-// index of the first user message: the end of the conversation's opening,
-// which every later turn shares.
-func messagePrefixes(raw json.RawMessage) (prefixes []uint64, anchor int) {
-	var msgs []json.RawMessage
-	if json.Unmarshal(raw, &msgs) != nil {
-		return nil, 0
-	}
-	parts := make([][]byte, len(msgs))
-	anchor = -1
-	for i, m := range msgs {
-		parts[i] = m
-		var role struct {
-			Role string `json:"role"`
-		}
-		if anchor < 0 && json.Unmarshal(m, &role) == nil && role.Role == "user" {
-			anchor = i
-		}
-	}
-	return backend.HashPrefixes(parts), max(anchor, 0)
-}
-
 func bypassesCache(r *http.Request) bool {
 	cc := strings.ToLower(r.Header.Get("Cache-Control"))
 	return strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache")
 }
 
-// usesTools reports whether a request offers the model tools or functions.
-// Its answer is an action to take, not a fact to reuse, so it is not cached.
-func usesTools(body []byte) bool {
-	var f struct {
-		Tools      json.RawMessage `json:"tools"`
-		ToolChoice json.RawMessage `json:"tool_choice"`
-		Functions  json.RawMessage `json:"functions"`
-	}
-	_ = json.Unmarshal(body, &f)
-	set := func(r json.RawMessage) bool { return len(r) > 0 && string(r) != "null" && string(r) != "[]" }
-	return set(f.Tools) || set(f.ToolChoice) || set(f.Functions)
-}
-
 // cacheScope covers everything that changes the answer other than the
-// messages: who is asking, the endpoint and all other body fields,
-// including the resolved model and stream flag. Without API keys the caller
+// messages: who is asking, the endpoint, its query and all other body
+// fields, including the resolved model and stream flag. Without API keys the caller
 // is the client address, so anonymous clients never share entries.
-func (h *Handler) cacheScope(r *http.Request, body []byte) string {
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(body, &fields)
-	delete(fields, "messages")
-	canonical, _ := json.Marshal(fields) // map keys are sorted
+func (h *Handler) cacheScope(r *http.Request, q *request) string {
 	caller := apiauth.Identity(r.Context())
 	if auth := r.Header.Get("Authorization"); caller == "" && auth != "" {
 		caller = apiauth.Fingerprint(auth)
@@ -662,7 +665,7 @@ func (h *Handler) cacheScope(r *http.Request, body []byte) string {
 	if caller == "" && h.CallerKey != nil {
 		caller = h.CallerKey(r)
 	}
-	return cache.Scope(r.URL.Path, caller, string(canonical))
+	return cache.Scope(r.URL.Path, r.URL.RawQuery, caller, q.parameters())
 }
 
 // freshIDs gives a replayed response a new id and created time, so clients
@@ -718,7 +721,8 @@ func (h *Handler) storeInCache(scope string, key cache.Key, vector []float32, re
 type outcome struct {
 	wrote       bool // a response was started, so no retry is possible
 	sent        bool // the request reached the backend but no response came back
-	timedOut    bool // with sent: upstream_timeout ran out
+	timedOut    bool // upstream_timeout ran out before a response
+	connected   bool // a connection was made, whatever happened next
 	status      int
 	captured    []byte
 	contentType string
@@ -739,22 +743,64 @@ type upstreamFailure struct {
 	backend string
 }
 
+func redirected(backendName string) *upstreamFailure {
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{
+		"message": "backend " + backendName + " answered with a redirect", "type": apierr.Server, "code": "upstream_redirect",
+	}})
+	return &upstreamFailure{http.StatusBadGateway, http.Header{"Content-Type": {"application/json"}}, body, backendName}
+}
+
 // maxCachedResponse is the largest response stored in the cache.
 const maxCachedResponse = 1 << 20
 
 // maxFailureBody bounds how much of an error response is kept.
 const maxFailureBody = 64 << 10
 
-// retryable reports whether another backend might answer differently
-// without the first one having done the work: it was busy (429, 503) or a
-// proxy in front of it failed (502, 504). A 500 means the engine ran the
-// request and failed on it, so it is relayed, not retried.
+// retryable reports whether a backend turned the request away without
+// working on it, so that another may be asked: it was busy or not ready
+// (429, 503). A 500 means the engine ran the request and failed. A 502 or
+// 504 comes from a proxy that lost an engine which may be generating still,
+// and asking another would pay for the answer twice.
 func retryable(status int) bool {
-	switch status {
-	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
+	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+}
+
+// delivery follows one request through http.Transport to answer whether the
+// backend may have all of it. The transport can use several connections for
+// one request, and can return an error before the goroutine writing the
+// request has said how far it got.
+type delivery struct {
+	conns, writes atomic.Int32
+	complete      atomic.Bool
+}
+
+func (d *delivery) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { d.conns.Add(1) },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				d.complete.Store(true)
+			}
+			d.writes.Add(1)
+		},
 	}
-	return false
+}
+
+func (d *delivery) connected() bool { return d.conns.Load() > 0 }
+
+// sent reports, once the transport has failed, whether the backend may have
+// the request. If that stays unclear the answer is yes.
+func (d *delivery) sent() bool {
+	for range 100 {
+		if d.complete.Load() {
+			return true
+		}
+		if d.writes.Load() >= d.conns.Load() {
+			return d.complete.Load() // set before writes, so read after it
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return true
 }
 
 // forward sends the request to b and streams the response to w. Unless wrote
@@ -790,12 +836,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var fired, wroteRequest atomic.Bool
+	var fired atomic.Bool
+	var sending delivery
 	watchdog := time.AfterFunc(h.UpstreamTimeout, func() { fired.Store(true); cancel() })
 	defer watchdog.Stop()
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		WroteRequest: func(info httptrace.WroteRequestInfo) { wroteRequest.Store(info.Err == nil) },
-	})
+	ctx = httptrace.WithClientTrace(ctx, sending.trace())
 
 	req, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), bytes.NewReader(body))
 	if err != nil {
@@ -815,19 +860,26 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	sentAt := time.Now()
 	resp, err := h.Client.Do(req)
 	if err != nil {
-		if wroteRequest.Load() {
-			if fired.Load() {
-				b.ObserveLatency(time.Since(sentAt)) // a hung backend must not look fast
-			}
-			return outcome{sent: true, timedOut: fired.Load()}
+		res := outcome{sent: sending.sent(), timedOut: fired.Load(), connected: sending.connected()}
+		if res.sent && res.timedOut {
+			b.ObserveLatency(time.Since(sentAt)) // a hung backend must not look fast
 		}
-		return outcome{} // no connection, or it broke before the request was sent
+		return res
 	}
 	defer resp.Body.Close()
 
 	if retryable(resp.StatusCode) {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxFailureBody))
-		return outcome{failure: &upstreamFailure{resp.StatusCode, resp.Header, errBody, b.Name}}
+		return outcome{connected: true, failure: &upstreamFailure{resp.StatusCode, resp.Header, errBody, b.Name}}
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Not followed, and not passed on: it is about the backend's address,
+		// which is none of the client's business.
+		log.Printf("inferoute: backend %s answered with a redirect (%d); check its url and path_prefix", b.Name, resp.StatusCode)
+		return outcome{connected: true, failure: redirected(b.Name)}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 999 { // not a final HTTP status
+		return outcome{sent: true, connected: true}
 	}
 
 	ct := resp.Header.Get("Content-Type")
@@ -837,6 +889,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	var meter *usage.Meter
 	if plain {
 		meter = usage.NewMeter(ct)
+		meter.UsageOnly = !metered
 	}
 
 	copyResponseHeaders(w.Header(), resp.Header)
@@ -863,17 +916,19 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 		}
 	}()
 
-	flusher, canFlush := w.(http.Flusher)
+	rc := http.NewResponseController(w)
+	var writeBy time.Time
 	rbuf := make([]byte, 4096)
 	for {
 		watchdog.Reset(h.StreamIdleTimeout)
 		n, readErr := resp.Body.Read(rbuf)
+		watchdog.Stop() // it times the backend, not a client that is slow to read
 		if n > 0 {
 			now := time.Now()
 			if firstAt.IsZero() {
 				firstAt = now
 				ttfb := now.Sub(sentAt)
-				if resp.StatusCode < 500 { // a fast error is not a fast backend
+				if resp.StatusCode < 300 { // a fast error is not a fast backend
 					b.ObserveLatency(ttfb)
 				}
 				metrics.TimeToFirstByte.WithLabelValues(model, b.Name, strconv.FormatBool(stream)).Observe(ttfb.Seconds())
@@ -884,8 +939,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 			if meter != nil {
 				meter.Write(rbuf[:n])
 			}
+			// A client that stops reading would otherwise hold its slot, and
+			// the backend's, for as long as it likes. Moving the deadline on
+			// every chunk costs more than it adds.
+			if writeBy.Sub(now) < h.StreamIdleTimeout {
+				writeBy = now.Add(2 * h.StreamIdleTimeout)
+				_ = rc.SetWriteDeadline(writeBy)
+			}
 			if _, err := w.Write(rbuf[:n]); err != nil {
-				res.truncated = true // the client disconnected
+				res.truncated = true // the client disconnected or stalled
 				return res
 			}
 			if tee {
@@ -896,8 +958,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 					buf.Write(rbuf[:n])
 				}
 			}
-			if canFlush {
-				flusher.Flush() // keeps SSE/streaming chunks arriving as they're produced
+			if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				res.truncated = true
+				return res
 			}
 		}
 		if readErr != nil {

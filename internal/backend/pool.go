@@ -86,6 +86,10 @@ func (p *Pool) Inherit(old *Pool) {
 // ejectCooldown is how long a backend receives no traffic after failing.
 const ejectCooldown = 15 * time.Second
 
+// lastCooldown is the same for a model's last healthy backend. It is long
+// enough for model fallbacks to take over while the backend is down.
+const lastCooldown = time.Second
+
 // Healthy reports whether the backend passes health checks and is not
 // serving an ejection.
 func (b *Backend) Healthy() bool {
@@ -186,13 +190,13 @@ func (p *Pool) NextFor(model string, prefixes []uint64, anchor int, exclude ...*
 	if len(candidates) == 0 {
 		return nil, nil, fmt.Errorf("%w: %q", ErrUnknownModel, model)
 	}
-	if len(exclude) > 0 {
-		candidates = slices.DeleteFunc(slices.Clone(candidates), func(b *Backend) bool {
-			return slices.Contains(exclude, b)
-		})
-	}
+	// Strategies choose among healthy backends only. Skipping over a sick one
+	// while walking the full list would give its share to its neighbour.
+	candidates = slices.DeleteFunc(slices.Clone(candidates), func(b *Backend) bool {
+		return !b.Healthy() || slices.Contains(exclude, b)
+	})
 
-	for {
+	for len(candidates) > 0 {
 		var b *Backend
 		switch p.strategy {
 		case LeastPending:
@@ -209,10 +213,7 @@ func (p *Pool) NextFor(model string, prefixes []uint64, anchor int, exclude ...*
 				b = pickLeastPending(candidates, p.counters[model].Add(1))
 			}
 		default:
-			b = p.pickRoundRobin(model, candidates)
-		}
-		if b == nil {
-			return nil, nil, fmt.Errorf("%w: %q", ErrUnavailable, model)
+			b = candidates[p.counters[model].Add(1)%uint64(len(candidates))]
 		}
 		if b.acquire() {
 			if p.strategy == PrefixAffinity && len(prefixes) > 0 {
@@ -220,8 +221,9 @@ func (p *Pool) NextFor(model string, prefixes []uint64, anchor int, exclude ...*
 			}
 			return b, func() { b.inflight.Add(-1) }, nil
 		}
-		candidates = slices.DeleteFunc(slices.Clone(candidates), func(c *Backend) bool { return c == b })
+		candidates = slices.DeleteFunc(candidates, func(c *Backend) bool { return c == b })
 	}
+	return nil, nil, fmt.Errorf("%w: %q", ErrUnavailable, model)
 }
 
 // acquire reserves an in-flight slot, failing if b is at MaxConcurrent.
@@ -234,17 +236,6 @@ func (b *Backend) acquire() bool {
 	return true
 }
 
-func (p *Pool) pickRoundRobin(model string, candidates []*Backend) *Backend {
-	start := p.counters[model].Add(1)
-	for i := 0; i < len(candidates); i++ {
-		b := candidates[(start+uint64(i))%uint64(len(candidates))]
-		if b.Healthy() {
-			return b
-		}
-	}
-	return nil
-}
-
 // pickLeastPending picks the backend with the fewest requests in flight per
 // unit of weight, scanning from a rotating start so ties are shared evenly.
 func pickLeastPending(candidates []*Backend, start uint64) *Backend {
@@ -252,9 +243,6 @@ func pickLeastPending(candidates []*Backend, start uint64) *Backend {
 	var bestN, bestW int64
 	for i := range candidates {
 		b := candidates[(start+uint64(i))%uint64(len(candidates))]
-		if !b.Healthy() {
-			continue
-		}
 		n, w := b.inflight.Load(), int64(weightOf(b))
 		if best == nil || n*bestW < bestN*w { // n/w < bestN/bestW
 			best, bestN, bestW = b, n, w
@@ -266,23 +254,15 @@ func pickLeastPending(candidates []*Backend, start uint64) *Backend {
 func pickWeighted(candidates []*Backend) *Backend {
 	total := 0
 	for _, b := range candidates {
-		if b.Healthy() {
-			total += weightOf(b)
-		}
-	}
-	if total == 0 {
-		return nil
+		total += weightOf(b)
 	}
 	r := rand.IntN(total)
 	for _, b := range candidates {
-		if !b.Healthy() {
-			continue
-		}
 		if r -= weightOf(b); r < 0 {
 			return b
 		}
 	}
-	return nil
+	return nil // unreachable: r starts below the total
 }
 
 // affinityLoadFactor bounds how far above the average in-flight count a
@@ -292,7 +272,7 @@ func pickWeighted(candidates []*Backend) *Backend {
 // as one system prompt, cannot pin all traffic to one backend.
 const affinityLoadFactor = 1.25
 
-// pickByPrefix picks, among healthy backends under the load bound, the one
+// pickByPrefix picks, among candidates under the load bound, the one
 // that was most recently sent the longest prefix of this request, as a
 // stand-in for whose KV cache already holds it. Ties go to a rendezvous hash
 // of the conversation's opening, prefixes[anchor], so every turn of a
@@ -300,17 +280,10 @@ const affinityLoadFactor = 1.25
 // with no memory of it, as after a restart.
 func pickByPrefix(candidates []*Backend, prefixes []uint64, anchor int) *Backend {
 	var total int64
-	healthy := 0
 	for _, b := range candidates {
-		if b.Healthy() {
-			total += b.inflight.Load()
-			healthy++
-		}
+		total += b.inflight.Load()
 	}
-	if healthy == 0 {
-		return nil
-	}
-	limit := max(int64(math.Ceil(affinityLoadFactor*float64(total+1)/float64(healthy))), 2)
+	limit := max(int64(math.Ceil(affinityLoadFactor*float64(total+1)/float64(len(candidates)))), 2)
 	opening := prefixes[min(max(anchor, 0), len(prefixes)-1)]
 	type option struct {
 		b     *Backend
@@ -321,7 +294,7 @@ func pickByPrefix(candidates []*Backend, prefixes []uint64, anchor int) *Backend
 	bestDepth, minLoad := -1, int64(math.MaxInt64)
 	for _, b := range candidates {
 		load := b.inflight.Load()
-		if !b.Healthy() || load+1 > limit {
+		if load+1 > limit {
 			continue
 		}
 		depth := b.prefixes.depth(prefixes)
@@ -443,10 +416,24 @@ func weightOf(b *Backend) int {
 	return b.Weight
 }
 
-// MarkUnhealthy ejects b for ejectCooldown. Health checks cannot end the
-// ejection early.
+// MarkUnhealthy ejects b for ejectCooldown, or only lastCooldown when a
+// model has no other healthy backend: ejecting that one cannot send traffic
+// anywhere better, and would outlast most restarts. Health checks cannot end
+// an ejection early.
 func (p *Pool) MarkUnhealthy(b *Backend) {
-	b.ejectedUntil.Store(time.Now().Add(ejectCooldown).UnixNano())
+	d := ejectCooldown
+	if p.lastFor(b) {
+		d = lastCooldown
+	}
+	b.ejectedUntil.Store(time.Now().Add(d).UnixNano())
+}
+
+// lastFor reports whether b is the only healthy backend for one of its
+// models.
+func (p *Pool) lastFor(b *Backend) bool {
+	return slices.ContainsFunc(b.Models, func(m string) bool {
+		return !slices.ContainsFunc(p.byModel[m], func(o *Backend) bool { return o != b && o.Healthy() })
+	})
 }
 
 // probeFailThreshold is how many consecutive failed health checks mark a
@@ -499,12 +486,7 @@ func (p *Pool) mayEject(b *Backend) bool {
 	if ejected+1 > max(1, len(p.all)/3) {
 		return false
 	}
-	for _, m := range b.Models {
-		if !slices.ContainsFunc(p.byModel[m], func(o *Backend) bool { return o != b && o.Healthy() }) {
-			return false
-		}
-	}
-	return true
+	return !p.lastFor(b)
 }
 
 // ReportSuccess clears b's consecutive-failure count.

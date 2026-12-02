@@ -50,6 +50,7 @@ jobs:
           go test -run '^$' -fuzz '^FuzzMeterSplitAnywhere$' -fuzztime 20s ./internal/usage
           go test -run '^$' -fuzz '^FuzzFreshIDs$' -fuzztime 20s ./internal/proxy
           go test -run '^$' -fuzz '^FuzzParseMessages$' -fuzztime 20s ./internal/cache
+          go test -run '^$' -fuzz '^FuzzAgainstEncodingJSON$' -fuzztime 20s ./internal/jsonscan
 
   helm:
     runs-on: ubuntu-latest

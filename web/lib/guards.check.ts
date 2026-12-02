@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { isSameOrigin } from './same-origin'
 import http from 'node:http'
-import { assertPublicGateway, gatewayRequest, gatewayUrl, isPrivateAddress, readLimited, textField, ValidationError } from './guards'
+import { assertPublicGateway, contentHeaders, gatewayRequest, gatewayUrl, isPrivateAddress, readLimited, sameGateway, textField, ValidationError } from './guards'
 import { open, seal } from './secret-box'
 
 for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
@@ -18,6 +18,15 @@ for (const bad of ['ftp://x', 'nonsense', 'https://u:p@x', 'https://x?a=1', 'htt
 assert.equal(textField(' a ', 'name', 1), 'a')
 assert.throws(() => textField('ab', 'name', 1), ValidationError)
 assert.throws(() => textField(1, 'name', 1), ValidationError)
+
+for (const bad of ['text/html', 'TEXT/HTML; charset=utf-8', 'image/svg+xml', 'application/xhtml+xml', '']) {
+  assert.equal(contentHeaders(bad)['content-type'], 'text/plain; charset=utf-8', bad)
+}
+assert.match(contentHeaders('text/event-stream')['content-type'], /^text\/event-stream/)
+assert.match(contentHeaders(null)['content-type'], /^application\/json/)
+assert.ok(sameGateway('https://gw.example/a', 'https://gw.example/b'))
+assert.ok(!sameGateway('https://gw.example', 'https://evil.example'))
+assert.ok(!sameGateway('https://gw.example', 'http://gw.example'))
 
 assert.ok(isSameOrigin('POST', 'https://app.example', 'app.example'))
 assert.ok(isSameOrigin('GET', 'https://evil.example', 'app.example'))

@@ -2,14 +2,11 @@ package ratelimit
 
 import (
 	"context"
-	"log"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/Rakshit-gen/inferoute/internal/metrics"
 	"github.com/Rakshit-gen/inferoute/internal/usage"
 )
 
@@ -41,11 +38,9 @@ return allowed
 type RedisLimiter struct {
 	rdb *redis.Client
 
-	local     *Limiter     // enforces the limit per instance during an outage
-	downUntil atomic.Int64 // unix nanos before which Redis is not retried
+	local  *Limiter // enforces the limit per instance during an outage
+	outage *usage.Outage
 }
-
-const redisRetryAfter = time.Second
 
 // NewRedis connects to addr, either host:port or a redis:// or rediss:// URL.
 // timeout bounds each call; 0 means usage.DefaultRedisTimeout.
@@ -54,16 +49,17 @@ func NewRedis(addr string, timeout time.Duration) (*RedisLimiter, error) {
 	if err != nil {
 		return nil, err
 	}
-	metrics.RedisFallback.WithLabelValues("rate_limit").Set(0)
-	return &RedisLimiter{rdb: redis.NewClient(opts), local: New()}, nil
+	rdb := redis.NewClient(opts)
+	return &RedisLimiter{
+		rdb: rdb, local: New(),
+		outage: usage.NewOutage("rate_limit", func(ctx context.Context) error { return rdb.Ping(ctx).Err() }),
+	}, nil
 }
 
 // Allow falls back to the in-process limiter when Redis is unavailable: an
 // outage neither takes the gateway down nor removes the limit.
 func (r *RedisLimiter) Allow(key string, rps float64, burst int) bool {
-	now := time.Now()
-	wasDown := r.downUntil.Load()
-	if now.UnixNano() < wasDown {
+	if r.outage.Down() {
 		return r.local.Allow(key, rps, burst)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.rdb.Options().ReadTimeout)
@@ -72,16 +68,8 @@ func (r *RedisLimiter) Allow(key string, rps float64, burst int) bool {
 	rate := strconv.FormatFloat(rps, 'f', -1, 64)
 	allowed, err := tokenBucket.Run(ctx, r.rdb, []string{"inferoute:rl:" + key}, rate, burst).Int()
 	if err != nil {
-		if wasDown == 0 {
-			log.Printf("inferoute: redis rate limiter unavailable, limiting per instance: %v", err)
-		}
-		metrics.RedisFallback.WithLabelValues("rate_limit").Set(1)
-		r.downUntil.Store(now.Add(redisRetryAfter).UnixNano())
+		r.outage.Failed(err)
 		return r.local.Allow(key, rps, burst)
-	}
-	if wasDown != 0 && r.downUntil.CompareAndSwap(wasDown, 0) {
-		metrics.RedisFallback.WithLabelValues("rate_limit").Set(0)
-		log.Printf("inferoute: redis rate limiter recovered")
 	}
 	return allowed == 1
 }

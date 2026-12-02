@@ -83,9 +83,10 @@ backend for the requested one is down, for example the 8B model while the
 key can only fall back to models it is allowed to use.
 
 **Failover that does not double-bill.** A request is tried on another
-backend only if the first one could not have started on it (connection
-refused, 429, 502, 503, 504). Once a backend has a request, it keeps it. A
-timeout gets you a 504 instead of a second generation somewhere else.
+backend only if the first one did not start on it (connection refused, 429,
+503). Once a backend may have a request, it keeps it: a timeout gets you a
+504, and a 502 or 504 from a proxy in front of the engine is passed on,
+instead of a second generation somewhere else.
 Retries are capped at about 20% of traffic so a sick fleet is not hit three
 times as hard.
 
@@ -108,7 +109,8 @@ budget. Budgets reserve `max_tokens` before the
 request is sent, so a burst of parallel requests cannot blow far past the
 limit, then settle to what the backend reported. Both can be shared across
 replicas through Redis. If Redis goes away, each replica counts on its own
-and writes budget counts back later. Set `usage.fail_closed` to answer 503
+from the last shared count and writes what it counted back later, without
+charging a request twice when a reply was lost. Set `usage.fail_closed` to answer 503
 on budgeted requests instead.
 
 **Response cache (optional).** Stores responses in
@@ -285,7 +287,8 @@ Read [CHANGELOG.md](CHANGELOG.md). 0.2.0 changed several defaults (health
 checks need a `2xx`, only `proxy_paths` are forwarded, a backend `500` is no
 longer retried, and the cache is exact by default).
 0.3.0 keeps 0.2.0 configs working as they are; building from source now
-needs Go 1.26.
+needs Go 1.26. The next release stops retrying a backend's `502` and `504`
+and refuses bodies with repeated fields; see the changelog.
 
 ## License
 

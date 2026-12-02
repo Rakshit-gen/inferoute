@@ -172,19 +172,19 @@ func WithIdentity(ctx context.Context, id string) context.Context {
 func (g *Gate) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearer(r)
-		var ip string
-		if g.ClientIP != nil && g.Required() {
-			ip = g.ClientIP(r)
-			if g.blocked(ip) {
-				metrics.Rejected.WithLabelValues("auth_failures").Inc()
-				w.Header().Set("Retry-After", strconv.Itoa(int(failureWindow.Seconds())))
-				apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_auth_failures", "too many invalid API keys from this address")
-				return
-			}
-		}
 		ok, policy := g.match(token)
 		if !ok {
-			if ip != "" {
+			// Only bad keys are refused this way. Many callers can share an
+			// address (a NAT, a load balancer), and refusing good keys too
+			// would let anyone there lock all of them out.
+			if g.ClientIP != nil {
+				ip := g.ClientIP(r)
+				if g.blocked(ip) {
+					metrics.Rejected.WithLabelValues("auth_failures").Inc()
+					w.Header().Set("Retry-After", strconv.Itoa(int(failureWindow.Seconds())))
+					apierr.Write(w, http.StatusTooManyRequests, apierr.RateLimit, "too_many_auth_failures", "too many invalid API keys from this address")
+					return
+				}
 				g.fail(ip)
 			}
 			metrics.Rejected.WithLabelValues("unauthorized").Inc()

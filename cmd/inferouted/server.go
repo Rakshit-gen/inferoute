@@ -188,8 +188,6 @@ func (a *app) reload(ctx context.Context, path string, stopHealth *context.Cance
 		return err
 	}
 	a.reloadedAt.Store(time.Now().Unix())
-	a.h.SetAliases(cfg.ModelAliases)
-	a.h.SetFallbacks(cfg.ModelFallbacks)
 	a.gate.SetKeys(gateKeys(cfg))
 
 	// Settings that need a restart keep describing what is actually running.
@@ -210,7 +208,7 @@ func (a *app) swapPool(ctx context.Context, cfg *config.Config, specs []config.B
 	}
 	(*stopHealth)()
 	*stopHealth = watchHealth(ctx, pool, cfg)
-	a.h.SetPool(pool)
+	a.h.SetRoutes(proxy.Routes{Pool: pool, Aliases: cfg.ModelAliases, Fallbacks: cfg.ModelFallbacks})
 	a.specs = specs
 	return nil
 }
@@ -229,6 +227,9 @@ func newServer(handler http.Handler) *http.Server {
 
 // serve runs srv on ln until ctx ends, then lets in-flight requests finish
 // for up to grace before closing what remains. It returns after shutdown.
+// drainTimeout bounds the work left after the last connection has closed.
+const drainTimeout = 5 * time.Second
+
 func serve(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Duration, drain func(context.Context)) error {
 	done := make(chan struct{})
 	go func() {
@@ -240,7 +241,11 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Du
 			log.Printf("inferouted: shutdown: %v; closing remaining connections", err)
 			_ = srv.Close()
 		}
-		drain(shutdownCtx)
+		// The grace period may be used up by now, and what is left (settling
+		// budgets, cache writes) is short but must not be skipped.
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), drainTimeout)
+		defer cancelDrain()
+		drain(drainCtx)
 	}()
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -298,6 +303,9 @@ func withRequestLog(h http.Handler, trusted []netip.Prefix) http.Handler {
 			r.Header.Set("X-Request-Id", id)
 		}
 		w.Header().Set("X-Request-Id", id)
+		// The proxy leaves a write deadline behind, and on a connection kept
+		// alive it would apply to this response.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
 		caller := "anonymous" // read now: the gate removes the key

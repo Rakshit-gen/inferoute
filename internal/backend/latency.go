@@ -40,6 +40,13 @@ func (e *peakEWMA) value() float64 {
 	return e.ewma
 }
 
+// faded is the average after decaying since the last sample.
+func (e *peakEWMA) faded(now int64) float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ewma * math.Exp(-float64(now-e.last)/float64(latencyDecay))
+}
+
 // ObserveLatency records how long b took to send its first response byte.
 func (b *Backend) ObserveLatency(d time.Duration) {
 	b.latency.observe(d, time.Now().UnixNano())
@@ -59,6 +66,13 @@ const unprobedCost = float64(time.Hour)
 func cost(b *Backend) float64 {
 	n := float64(b.inflight.Load())
 	ewma := b.latency.value()
+	if n == 0 {
+		// A backend that looks slow gets no traffic, so nothing would ever
+		// show that it recovered. Its record fades while it is idle, until it
+		// is worth a request; while that one runs the full record counts
+		// again, so the probe is a single request.
+		ewma = b.latency.faded(time.Now().UnixNano())
+	}
 	if ewma == 0 {
 		if n == 0 {
 			return 0
@@ -68,29 +82,20 @@ func cost(b *Backend) float64 {
 	return ewma * (n + 1) / float64(weightOf(b))
 }
 
-// pickLeastLatency compares two random healthy candidates and takes the
+// pickLeastLatency compares two random candidates and takes the
 // cheaper (power of two choices). Comparing two instead of all of them keeps
 // gateway replicas, which each see slightly stale loads, from all piling
 // onto the same backend at once.
 func pickLeastLatency(candidates []*Backend) *Backend {
-	healthy := make([]*Backend, 0, len(candidates))
-	for _, b := range candidates {
-		if b.Healthy() {
-			healthy = append(healthy, b)
-		}
+	if len(candidates) == 1 {
+		return candidates[0]
 	}
-	switch len(healthy) {
-	case 0:
-		return nil
-	case 1:
-		return healthy[0]
-	}
-	i := rand.IntN(len(healthy))
-	j := rand.IntN(len(healthy) - 1)
+	i := rand.IntN(len(candidates))
+	j := rand.IntN(len(candidates) - 1)
 	if j >= i {
 		j++
 	}
-	a, b := healthy[i], healthy[j]
+	a, b := candidates[i], candidates[j]
 	if cost(b) < cost(a) {
 		return b
 	}

@@ -38,6 +38,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/Rakshit-gen/inferoute/internal/jsonscan"
 )
 
 type Config struct {
@@ -78,7 +80,13 @@ func New(cfg Config) *Cache {
 	if cfg.LookupTimeout <= 0 {
 		cfg.LookupTimeout = 2 * time.Second
 	}
-	return &Cache{cfg: cfg, client: &http.Client{Timeout: 30 * time.Second}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 64 // every request goes to the same host or two
+	return &Cache{cfg: cfg, client: &http.Client{
+		Timeout: 30 * time.Second, Transport: transport,
+		// A redirect would hand prompts, keys and answers to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 // EnsureTenant creates the cache's NuclaDB tenant. It's safe to call every
@@ -165,15 +173,17 @@ func (c *Cache) Lookup(ctx context.Context, scope string, key Key) (Result, erro
 	if time.Now().UnixNano() < c.downUntil.Load() {
 		return Result{}, ErrUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.LookupTimeout)
+	lctx, cancel := context.WithTimeout(ctx, c.cfg.LookupTimeout)
 	defer cancel()
 	var res Result
 	var err error
 	if c.cfg.Semantic {
-		res, err = c.nearest(ctx, scope, key)
+		res, err = c.nearest(lctx, scope, key)
 	} else {
-		res, err = c.exact(ctx, scope, key)
+		res, err = c.exact(lctx, scope, key)
 	}
+	// Running out of LookupTimeout is the cache's doing; only the caller
+	// leaving (ctx, not lctx) is not.
 	if err != nil && ctx.Err() == nil {
 		c.downUntil.Store(time.Now().Add(outageBackoff).UnixNano())
 	}
@@ -261,7 +271,7 @@ func (c *Cache) serve(scope string, md map[string]string) Result {
 	body := []byte(md["response"])
 	if md["sealed"] == "1" {
 		var err error
-		if body, err = c.open(scope, md["response"]); err != nil {
+		if body, err = c.open(md); err != nil {
 			return Result{} // sealed under another key, or tampered with
 		}
 	} else if c.cfg.EncryptionKey != "" {
@@ -298,7 +308,7 @@ func (c *Cache) Store(ctx context.Context, scope string, key Key, vec []float32,
 		"stored_at": strconv.FormatInt(time.Now().Unix(), 10),
 	}
 	if c.cfg.EncryptionKey != "" {
-		md["response"], md["sealed"] = c.seal(scope, response), "1"
+		md["response"], md["sealed"] = c.seal(md, response), "1"
 	}
 	reqBody, _ := json.Marshal(map[string]any{
 		"id": idFor(scope, key), "values": vec, "tenant_id": c.cfg.TenantID, "metadata": md,
@@ -389,20 +399,27 @@ func (c *Cache) scopeAEAD(scope string) cipher.AEAD {
 	return aead
 }
 
-func (c *Cache) seal(scope string, plain []byte) string {
-	aead := c.scopeAEAD(scope)
-	nonce := make([]byte, aead.NonceSize())
-	rand.Read(nonce)
-	return base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(scope)))
+// sealedFields is the metadata a sealed response is bound to: changing any
+// of it in the store makes the entry unreadable.
+func sealedFields(md map[string]string) []byte {
+	b, _ := json.Marshal([]string{md["scope"], md["key"], md["last"], md["content_type"], md["stored_at"]})
+	return b
 }
 
-func (c *Cache) open(scope, sealed string) ([]byte, error) {
-	raw, err := base64.StdEncoding.DecodeString(sealed)
-	aead := c.scopeAEAD(scope)
+func (c *Cache) seal(md map[string]string, plain []byte) string {
+	aead := c.scopeAEAD(md["scope"])
+	nonce := make([]byte, aead.NonceSize())
+	rand.Read(nonce)
+	return base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, sealedFields(md)))
+}
+
+func (c *Cache) open(md map[string]string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(md["response"])
+	aead := c.scopeAEAD(md["scope"])
 	if err != nil || len(raw) < aead.NonceSize() {
 		return nil, errors.New("malformed sealed entry")
 	}
-	return aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(scope))
+	return aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], sealedFields(md))
 }
 
 // embed calls an Ollama-compatible /api/embeddings endpoint.
@@ -454,51 +471,80 @@ type Message struct {
 	Content string `json:"content"`
 }
 
-// ParseMessages decodes a chat "messages" array for caching. ok is false when
-// any message is more than text (images, tool calls), since the embedded
-// prompt could not represent it and a match would be wrong.
+// maxMessages bounds the conversations worth caching, and the memory spent
+// finding out.
+const maxMessages = 1024
+
+// ParseMessages decodes a chat "messages" array for caching; raw must be
+// valid JSON. ok is false when any message is more than a role and text
+// (images, names, tool calls): the key could not represent the rest, and a
+// match would be wrong.
 func ParseMessages(raw json.RawMessage) (messages []Message, ok bool) {
-	var parsed []struct {
-		Role       string          `json:"role"`
-		Content    json.RawMessage `json:"content"`
-		ToolCalls  json.RawMessage `json:"tool_calls"`
-		ToolCallID string          `json:"tool_call_id"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed) == 0 {
+	if !json.Valid(raw) {
 		return nil, false
 	}
-	for _, m := range parsed {
-		if len(m.ToolCalls) > 0 || m.ToolCallID != "" {
+	for m := range jsonscan.Array(raw) {
+		if len(messages) == maxMessages {
 			return nil, false
 		}
-		text, ok := textContent(m.Content)
+		role, content, ok := pair(m, "role", "content")
 		if !ok {
 			return nil, false
 		}
-		messages = append(messages, Message{Role: m.Role, Content: text})
+		var msg Message
+		if json.Unmarshal(role, &msg.Role) != nil {
+			return nil, false
+		}
+		if msg.Content, ok = textContent(content); !ok {
+			return nil, false
+		}
+		messages = append(messages, msg)
 	}
-	return messages, true
+	return messages, len(messages) > 0
 }
 
-// textContent accepts a string or an array made up only of text parts.
+// pair returns the values of fields a and b of an object that has no other
+// non-null field and neither of them twice. A missing one is null.
+func pair(obj []byte, a, b string) (va, vb []byte, ok bool) {
+	fields, err := jsonscan.Object(obj)
+	if err != nil {
+		return nil, nil, false
+	}
+	for _, f := range fields {
+		switch {
+		case f.Name == a && va == nil:
+			va = f.Value
+		case f.Name == b && vb == nil:
+			vb = f.Value
+		case string(f.Value) != "null":
+			return nil, nil, false
+		}
+	}
+	null := []byte("null")
+	if va == nil {
+		va = null
+	}
+	if vb == nil {
+		vb = null
+	}
+	return va, vb, true
+}
+
+// textContent accepts a string, null, or an array made up only of text parts.
 func textContent(raw json.RawMessage) (string, bool) {
 	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, true
+	if raw[0] != '[' {
+		err := json.Unmarshal(raw, &s)
+		return s, err == nil
 	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", false
-	}
-	texts := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p.Type != "text" {
+	var texts []string
+	for p := range jsonscan.Array(raw) {
+		s = "" // decoding null leaves it as it was
+		kind, text, ok := pair(p, "type", "text")
+		if !ok || len(texts) == maxMessages || string(kind) != `"text"` || json.Unmarshal(text, &s) != nil {
 			return "", false
 		}
-		texts = append(texts, p.Text)
+		texts = append(texts, s)
 	}
 	return strings.Join(texts, "\n"), true
 }

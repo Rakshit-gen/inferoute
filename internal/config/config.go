@@ -226,6 +226,9 @@ type Config struct {
 	TLSKeyFile  string `json:"tls_key_file"`
 	// ShutdownTimeout is how long running requests get to finish on SIGTERM.
 	ShutdownTimeout Duration `json:"shutdown_timeout"`
+	// MaxBufferedBodyBytes caps the request bodies held in memory at once,
+	// in total. 0 means no limit.
+	MaxBufferedBodyBytes int64 `json:"max_buffered_body_bytes"`
 	// MaxConcurrentRequests caps requests handled at once. Beyond it
 	// requests wait in a queue of QueueSize for up to QueueTimeout, then
 	// get 503. 0 disables the limit.
@@ -302,7 +305,9 @@ func expandSecret(s string) (string, error) {
 	if missing != "" {
 		return "", fmt.Errorf("environment variable %s is not set", missing)
 	}
-	return out, nil
+	// Secrets read from files and Kubernetes often end in a newline, which no
+	// header can carry and no client will send.
+	return strings.TrimSpace(out), nil
 }
 
 // expandSecrets resolves ${VAR} in the fields that hold credentials.
@@ -355,6 +360,7 @@ func Load(path string) (*Config, error) {
 		RedisTimeout:          Duration(250 * time.Millisecond),
 		MaxRequestBodyBytes:   16 << 20,
 		MaxConcurrentRequests: 1024,
+		MaxBufferedBodyBytes:  512 << 20,
 		QueueTimeout:          Duration(10 * time.Second),
 		DiscoveryInterval:     Duration(10 * time.Second),
 		ShutdownTimeout:       Duration(30 * time.Second),
@@ -421,6 +427,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.QueueSize < 0 || cfg.QueueTimeout <= 0 {
 		return nil, fmt.Errorf("config %s: queue_size must not be negative and queue_timeout must be positive", path)
+	}
+	if cfg.MaxBufferedBodyBytes != 0 && cfg.MaxBufferedBodyBytes < cfg.MaxRequestBodyBytes {
+		return nil, fmt.Errorf("config %s: max_buffered_body_bytes must be 0 (no limit) or at least max_request_body_bytes", path)
 	}
 	if cfg.MaxConcurrentRequests < 0 || cfg.MaxConcurrentPerCaller < 0 {
 		return nil, fmt.Errorf("config %s: max_concurrent_requests and max_concurrent_per_caller must not be negative", path)
@@ -558,8 +567,8 @@ func Load(path string) (*Config, error) {
 	if cfg.Usage.DefaultReserveTokens < 0 {
 		return nil, fmt.Errorf("config %s: usage.default_reserve_tokens must not be negative", path)
 	}
-	if cfg.Usage.BudgetWindow <= 0 {
-		return nil, fmt.Errorf("config %s: usage.budget_window must be positive", path)
+	if cfg.Usage.BudgetWindow < Duration(time.Second) {
+		return nil, fmt.Errorf("config %s: usage.budget_window must be at least 1s", path)
 	}
 	if cfg.Cache.Enabled {
 		if cfg.Cache.NuclaDBAddr == "" || cfg.Cache.EmbeddingBackendAddr == "" || cfg.Cache.EmbeddingModel == "" {

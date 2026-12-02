@@ -122,8 +122,11 @@ func TestRepeatedBadKeysAreRefused(t *testing.T) {
 	for range maxFailures {
 		send("1.1.1.1", "guess")
 	}
-	if got := send("1.1.1.1", "sk-1"); got != http.StatusTooManyRequests {
+	if got := send("1.1.1.1", "guess"); got != http.StatusTooManyRequests {
 		t.Fatalf("after %d bad keys: status %d, want 429", maxFailures, got)
+	}
+	if got := send("1.1.1.1", "sk-1"); got != http.StatusOK {
+		t.Fatalf("a valid key was locked out by someone else's bad ones: status %d", got)
 	}
 	if got := send("2.2.2.2", "sk-1"); got != http.StatusOK {
 		t.Fatalf("another address: status %d", got)

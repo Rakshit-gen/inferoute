@@ -1,7 +1,7 @@
 import 'server-only'
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
-import { gatewayRequest, readLimited, ValidationError, type GatewayInit } from './guards'
+import { contentHeaders, gatewayRequest, readLimited, ValidationError, type GatewayInit } from './guards'
 import { activeConnection, authFor, AuthError, type Connection } from './tenant-store'
 
 export const MAX_GATEWAY_RESPONSE = 8 << 20
@@ -50,6 +50,6 @@ export async function proxyGet(conn: Connection, path: string): Promise<Response
   const body = await readLimited(upstream.body, MAX_GATEWAY_RESPONSE, 'gateway response is too large', 502)
   return new NextResponse(body, {
     status: upstream.status,
-    headers: { 'content-type': upstream.headers.get('content-type') ?? 'application/json' },
+    headers: contentHeaders(upstream.headers.get('content-type')),
   })
 }
