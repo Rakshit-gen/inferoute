@@ -86,6 +86,7 @@ func main() {
 	h.SetAliases(cfg.ModelAliases)
 	h.SetFallbacks(cfg.ModelFallbacks)
 	h.MaxBodyBytes = cfg.MaxRequestBodyBytes
+	h.SetMaxBufferedBytes(cfg.MaxBufferedBodyBytes)
 	h.SetMaxConcurrent(cfg.MaxConcurrentRequests, cfg.QueueSize, time.Duration(cfg.QueueTimeout))
 	h.SetMaxConcurrentPerCaller(cfg.MaxConcurrentPerCaller)
 	h.SetProxyPaths(cfg.ProxyPaths)
@@ -212,6 +213,7 @@ func main() {
 	defer stopServing()
 	go func() {
 		<-ctx.Done()
+		stop() // a second signal kills the process right away
 		a.draining.Store(true)
 		if d := time.Duration(cfg.ShutdownDrainDelay); d > 0 {
 			log.Printf("inferouted: draining for %s before shutdown", d)
@@ -219,7 +221,14 @@ func main() {
 		}
 		stopServing()
 	}()
-	if err := serve(serveCtx, srv, ln, time.Duration(cfg.ShutdownTimeout), h.Drain); err != nil {
+	if err := serve(serveCtx, srv, ln, time.Duration(cfg.ShutdownTimeout), func(ctx context.Context) {
+		h.Drain(ctx)
+		if b, ok := h.Budget.(*usage.Redis); ok {
+			if err := b.Flush(ctx); err != nil {
+				log.Printf("inferouted: token counts not yet in redis are lost: %v", err)
+			}
+		}
+	}); err != nil {
 		log.Fatalf("inferouted: %v", err)
 	}
 	log.Printf("inferouted: stopped")

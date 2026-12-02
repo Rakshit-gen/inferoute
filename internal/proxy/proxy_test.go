@@ -220,7 +220,7 @@ func TestServeHTTPCachesStreamingResponse(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
-		fmt.Fprint(w, "data: hello\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
 		flusher.Flush()
 	}))
 	defer sse.Close()
@@ -289,7 +289,7 @@ func TestServeHTTPCachesStreamingResponse(t *testing.T) {
 
 	rec1 := httptest.NewRecorder()
 	h.ServeHTTP(rec1, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
-	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "data: hello") {
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), `"content":"hello"`) {
 		t.Fatalf("first request: status = %d, body = %s", rec1.Code, rec1.Body.String())
 	}
 
@@ -322,7 +322,7 @@ func TestServeHTTPCachesStreamingResponse(t *testing.T) {
 	if rec2.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("expected cached streaming response to keep its content type, got %q", rec2.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(rec2.Body.String(), "data: hello") {
+	if !strings.Contains(rec2.Body.String(), `"content":"hello"`) {
 		t.Fatalf("unexpected cached body: %s", rec2.Body.String())
 	}
 	if calls != 1 {
@@ -703,7 +703,10 @@ func memoryCache(t *testing.T) *cache.Cache {
 
 func cachedHandler(t *testing.T, models ...string) *Handler {
 	t.Helper()
-	url := upstream(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":true}`) })
+	url := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[]}`)
+	})
 	h := New(testPool(t, config.Backend{Name: "a", URL: url, Models: models}))
 	h.Cache = memoryCache(t)
 	return h
