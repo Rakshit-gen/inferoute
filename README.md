@@ -156,7 +156,7 @@ Check a file before deploying it with `inferouted -check -config config.json`.
   cosign, with SBOM and provenance attached.
 
   ```sh
-  cosign verify ghcr.io/rakshit-gen/inferoute:0.2.0 \
+  cosign verify ghcr.io/rakshit-gen/inferoute:0.3.0 \
     --certificate-identity-regexp '^https://github.com/Rakshit-gen/inferoute/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
@@ -284,6 +284,8 @@ the last one found that whitespace around a JSON line was dropped.
 Read [CHANGELOG.md](CHANGELOG.md). 0.2.0 changed several defaults (health
 checks need a `2xx`, only `proxy_paths` are forwarded, a backend `500` is no
 longer retried, and the cache is exact by default).
+0.3.0 keeps 0.2.0 configs working as they are; building from source now
+needs Go 1.26.
 
 ## License
 
