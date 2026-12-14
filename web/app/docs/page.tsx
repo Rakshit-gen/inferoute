@@ -45,6 +45,38 @@ function DefList({ items }: { items: [string, React.ReactNode][] }) {
   )
 }
 
+function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
+  return (
+    <div className="panel mt-4 overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-line text-xs text-ink-dim">
+            {head.map((h, i) => (
+              <th key={h} className={`px-3 py-2 font-medium ${i ? 'text-right' : 'text-left'}`}>
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, r) => (
+            <tr key={r} className="border-b border-line last:border-0">
+              {row.map((cell, i) => (
+                <td
+                  key={i}
+                  className={i ? 'mono-num px-3 py-2 text-right text-ink-dim' : 'px-3 py-2 text-ink'}
+                >
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 const toc: [string, string][] = [
   ['what-is-it', 'What inferoute is'],
   ['the-problem', 'The problem it solves'],
@@ -60,6 +92,7 @@ const toc: [string, string][] = [
   ['metrics', 'Metrics and observability'],
   ['deploying', 'Deploying to production'],
   ['dashboard', 'Using this dashboard'],
+  ['benchmarks', 'Benchmarks'],
   ['limits', 'Current limitations'],
 ]
 
@@ -672,6 +705,103 @@ inferouted -config config.example.json`}</Pre>
         another account&apos;s gateway. Because the browser talks only to this app and never to a
         gateway directly, the gateway&apos;s <Code>cors_origins</Code> does not need to include the
         dashboard.
+      </P>
+
+      <H2 id="benchmarks">Benchmarks</H2>
+      <P>
+        All numbers come from <Code>cmd/loadtest</Code> on one dev machine, with the load generator,
+        the mock backends and the gateway sharing the same cores. Use them to compare one row with
+        another, not as absolute capacity.
+      </P>
+
+      <H3>Overhead</H3>
+      <P>64 connections, a backend that answers almost instantly, medians of 3 runs.</P>
+      <Table
+        head={['', 'Requests/sec', 'p50', 'p90', 'p99']}
+        rows={[
+          ['Direct to backend', '~140,000', '0.4 ms', '0.8 ms', '1.6 ms'],
+          ['Through inferoute', '~65,000 (peak 80k)', '0.9 ms', '1.6 ms', '2.9 ms'],
+          ['+ API-key auth', '~62,000', '0.9 ms', '1.6 ms', '2.9 ms'],
+          ['+ rate limit, in-process', '~64,000', '0.9 ms', '1.6 ms', '2.9 ms'],
+          ['+ rate limit, Redis', '~35,000', '1.9 ms', '2.4 ms', '3.3 ms'],
+        ]}
+      />
+      <P>
+        The gateway adds about 0.5 ms at p50 and 1.2 ms at p99, which is small next to inference
+        itself. The Redis limiter adds one round trip per request.
+      </P>
+
+      <H3>Failover</H3>
+      <P>Two backends, one killed mid-run: 0 failed requests out of about 700k.</P>
+
+      <H3>Prefix affinity</H3>
+      <P>
+        <Code>go run ./cmd/loadtest -affinity -conns 32</Code>: 400 six-turn conversations against
+        4 mock engines. Each one keeps an LRU of 512 prefixes and charges 20 ms per request plus 25
+        ms per 1000 uncached prompt characters, 8 requests at a time. That models vLLM-style prefix
+        caching. It is not a GPU measurement. Medians of 5 runs.
+      </P>
+      <Table
+        head={['Distinct conversations', 'Prefix hit', 'Mean', 'p50', 'p99', 'Busiest backend']}
+        rows={[
+          [<Code key="rr">round_robin</Code>, '71.5%', '52.6 ms', '44.9 ms', '115 ms', '25.0%'],
+          [<Code key="lp">least_pending</Code>, '83.1%', '37.5 ms', '26.7 ms', '109 ms', '25.6%'],
+          [<Code key="pa">prefix_affinity</Code>, '93.5%', '28.9 ms', '27.0 ms', '52.2 ms', '25.3%'],
+        ]}
+      />
+      <Table
+        head={['Same opening messages', 'Prefix hit', 'Mean', 'p50', 'p99', 'Busiest backend']}
+        rows={[
+          [<Code key="rr">round_robin</Code>, '78.9%', '44.8 ms', '42.3 ms', '100 ms', '25.0%'],
+          [<Code key="lp">least_pending</Code>, '86.6%', '34.6 ms', '26.5 ms', '91.9 ms', '25.5%'],
+          [<Code key="pa">prefix_affinity</Code>, '94.8%', '27.6 ms', '26.4 ms', '52.2 ms', '26.8%'],
+        ]}
+      />
+      <P>
+        With three gateway replicas and each turn sent to a random one, 94 to 97% of follow-up
+        turns reached the backend that served the previous turn (random placement would give 33%).
+        30 of 30 conversations stayed put across a <Code>SIGHUP</Code>. Making replicas agree cost a
+        little: p99 in the second table went from 46.2 ms to 52.2 ms.
+      </P>
+      <P>
+        The other strategies still score high hit rates because the ~2 KB system prompt ends up
+        cached everywhere. The gap is in the conversation turns.
+      </P>
+
+      <H3>One slow backend</H3>
+      <P>
+        <Code>go run ./cmd/loadtest -latency</Code>: 4 mock backends with 8 slots each and 40 ms per
+        request, except one that takes 160 ms. That is a backend sharing its GPU, or a node with
+        thermal throttling. Medians of 5 runs, 8 s each.
+      </P>
+      <Table
+        head={['24 connections', 'Requests/sec', 'p50', 'p90', 'p99', 'Sent to the slow one']}
+        rows={[
+          [<Code key="rr">round_robin</Code>, '196', '41.1 ms', '360 ms', '441 ms', '25.0%'],
+          [<Code key="lp">least_pending</Code>, '473', '41.3 ms', '42.0 ms', '161 ms', '7.9%'],
+          [<Code key="ll">least_latency</Code>, '519', '40.5 ms', '41.4 ms', '161 ms', '4.0%'],
+        ]}
+      />
+      <Table
+        head={['48 connections', 'Requests/sec', 'p50', 'p90', 'p99', 'Sent to the slow one']}
+        rows={[
+          [<Code key="rr">round_robin</Code>, '197', '41.2 ms', '842 ms', '925 ms', '25.0%'],
+          [<Code key="lp">least_pending</Code>, '624', '80.9 ms', '82.5 ms', '322 ms', '8.0%'],
+          [<Code key="ll">least_latency</Code>, '622', '80.7 ms', '82.2 ms', '161 ms', '6.1%'],
+        ]}
+      />
+      <P>
+        At 24 connections the fast backends have room, so <Code>least_latency</Code> sends half as
+        much to the slow one and gets 10% more throughput. At 48 every backend is full and
+        throughput is the same, but <Code>least_pending</Code> still queues some requests behind the
+        slow backend and doubles p99. Run-to-run spread was under 2% on requests/sec.
+      </P>
+
+      <H3>Cache</H3>
+      <P>
+        Measured on 0.1.0, backend delayed 700 ms, 20 trials: a miss took 705.7 ms and a hit 0.80
+        ms. Hits were confirmed with the <Code>X-Inferoute-Cache: hit</Code> header, not inferred
+        from timing.
       </P>
 
       <H2 id="limits">Current limitations</H2>
