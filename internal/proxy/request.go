@@ -233,7 +233,9 @@ func (q *request) usesTools() bool {
 	return false
 }
 
-// parameters is every field but the messages in one canonical order.
+// parameters is every field but the messages in one canonical order, each
+// value in one canonical spelling, so equal requests written differently
+// ("a/b" and "a\/b", keys in another order) share a cache scope.
 func (q *request) parameters() string {
 	fs := slices.DeleteFunc(slices.Clone(q.fields), func(f jsonscan.Field) bool { return f.Name == "messages" })
 	slices.SortFunc(fs, func(a, b jsonscan.Field) int { return strings.Compare(a.Name, b.Name) })
@@ -242,10 +244,26 @@ func (q *request) parameters() string {
 		key, _ := json.Marshal(f.Name)
 		out.Write(key)
 		out.WriteByte(':')
-		_ = json.Compact(&out, f.Value)
+		out.Write(canonicalJSON(f.Value))
 		out.WriteByte(',')
 	}
 	return out.String()
+}
+
+// canonicalJSON re-encodes v with sorted object keys and Go's string
+// escaping. Numbers keep their exact text: 1 and 1.0 stay apart, so two
+// large seeds can never round to the same float.
+func canonicalJSON(v []byte) []byte {
+	d := json.NewDecoder(bytes.NewReader(v))
+	d.UseNumber()
+	var x any
+	if err := d.Decode(&x); err != nil {
+		var out bytes.Buffer
+		_ = json.Compact(&out, v)
+		return out.Bytes()
+	}
+	b, _ := json.Marshal(x)
+	return b
 }
 
 // maxPrefixes bounds how many messages are hashed for prefix affinity.

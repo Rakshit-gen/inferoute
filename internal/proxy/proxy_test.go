@@ -1236,3 +1236,36 @@ func TestCDNUnreachableOriginIsRetriedAndTakenOut(t *testing.T) {
 		t.Fatalf("fallback: %d %q %s", rec.Code, rec.Header().Get("X-Inferoute-Fallback"), rec.Body)
 	}
 }
+
+// Equal requests spelled differently share a cache scope; different values
+// never do, including numbers a float64 would round together.
+func TestCacheScopeIgnoresJSONSpelling(t *testing.T) {
+	scope := func(body string) string {
+		q, err := parseRequest([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.parameters()
+	}
+	same := [][2]string{
+		{`{"model":"Qwen/Qwen3-0.6B"}`, `{"model":"Qwen\/Qwen3-0.6B"}`},
+		{`{"model":"m","stop":["a"]}`, `{"model":"m","stop":["a"]}`},
+		{`{"model":"m","response_format":{"type":"json_object","x":1}}`, `{"model":"m","response_format":{"x":1,"type":"json_object"}}`},
+		{`{"model":"m","max_tokens":24}`, `{ "max_tokens" : 24 , "model" : "m" }`},
+	}
+	for _, p := range same {
+		if scope(p[0]) != scope(p[1]) {
+			t.Errorf("%s and %s should share a scope", p[0], p[1])
+		}
+	}
+	different := [][2]string{
+		{`{"model":"a/b"}`, `{"model":"a/c"}`},
+		{`{"model":"m","seed":9007199254740993}`, `{"model":"m","seed":9007199254740992}`},
+		{`{"model":"m","temperature":1}`, `{"model":"m","temperature":0.1}`},
+	}
+	for _, p := range different {
+		if scope(p[0]) == scope(p[1]) {
+			t.Errorf("%s and %s must not share a scope", p[0], p[1])
+		}
+	}
+}
