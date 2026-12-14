@@ -1189,3 +1189,83 @@ func TestNoFallbackWhileTheModelIsHealthy(t *testing.T) {
 		t.Fatalf("healthy model fell back: %s", rec.Body)
 	}
 }
+
+// A CDN that cannot reach its origin (Cloudflare 530 here, as a stopped
+// server behind Cloudflare answers) means the engine never saw the request:
+// another backend gets it, the caller sees no HTML, and the backend is taken
+// out like one that refused the connection, so model fallbacks can take over.
+func TestCDNUnreachableOriginIsRetriedAndTakenOut(t *testing.T) {
+	var calls atomic.Int32
+	gone := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(530)
+		io.WriteString(w, "<!doctype html><title>origin unreachable</title>")
+	})
+	pool := testPool(t,
+		config.Backend{Name: "gone", URL: gone, Models: []string{"m", "solo"}},
+		config.Backend{Name: "live", URL: modelServer(t, true), Models: []string{"m"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"small"}},
+	)
+	h := New(pool)
+	h.SetFallbacks(map[string][]string{"solo": {"small"}})
+
+	// With another backend for the model, the caller never notices.
+	for range 4 {
+		if rec := post(h, `{"model":"m"}`); rec.Code != 200 || rec.Header().Get("X-Inferoute-Backend") != "live" {
+			t.Fatalf("got %d from %q: %s", rec.Code, rec.Header().Get("X-Inferoute-Backend"), rec.Body)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("unreachable backend asked %d times, want 1 before it is taken out", n)
+	}
+
+	// With no other backend, the caller gets JSON, and the next request
+	// goes to the fallback model while the backend is out.
+	pool = testPool(t,
+		config.Backend{Name: "gone", URL: gone, Models: []string{"solo"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"small"}},
+	)
+	h = New(pool)
+	h.SetFallbacks(map[string][]string{"solo": {"small"}})
+	rec := post(h, `{"model":"solo"}`)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"upstream_unreachable"`) || strings.Contains(rec.Body.String(), "<") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if rec := post(h, `{"model":"solo"}`); rec.Code != 200 || rec.Header().Get("X-Inferoute-Fallback") != "solo -> small" {
+		t.Fatalf("fallback: %d %q %s", rec.Code, rec.Header().Get("X-Inferoute-Fallback"), rec.Body)
+	}
+}
+
+// Equal requests spelled differently share a cache scope; different values
+// never do, including numbers a float64 would round together.
+func TestCacheScopeIgnoresJSONSpelling(t *testing.T) {
+	scope := func(body string) string {
+		q, err := parseRequest([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.parameters()
+	}
+	same := [][2]string{
+		{`{"model":"Qwen/Qwen3-0.6B"}`, `{"model":"Qwen\/Qwen3-0.6B"}`},
+		{`{"model":"m","stop":["a"]}`, `{"model":"m","stop":["a"]}`},
+		{`{"model":"m","response_format":{"type":"json_object","x":1}}`, `{"model":"m","response_format":{"x":1,"type":"json_object"}}`},
+		{`{"model":"m","max_tokens":24}`, `{ "max_tokens" : 24 , "model" : "m" }`},
+	}
+	for _, p := range same {
+		if scope(p[0]) != scope(p[1]) {
+			t.Errorf("%s and %s should share a scope", p[0], p[1])
+		}
+	}
+	different := [][2]string{
+		{`{"model":"a/b"}`, `{"model":"a/c"}`},
+		{`{"model":"m","seed":9007199254740993}`, `{"model":"m","seed":9007199254740992}`},
+		{`{"model":"m","temperature":1}`, `{"model":"m","temperature":0.1}`},
+	}
+	for _, p := range different {
+		if scope(p[0]) == scope(p[1]) {
+			t.Errorf("%s and %s must not share a scope", p[0], p[1])
+		}
+	}
+}

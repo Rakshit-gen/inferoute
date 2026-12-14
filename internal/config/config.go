@@ -41,6 +41,10 @@ type Backend struct {
 	// resolves to (a Kubernetes headless Service, say): one backend per
 	// address, re-resolved every discovery_interval. http only.
 	Discover string `json:"discover"`
+	// HealthCheckPath, if set, replaces the global health_check_path for
+	// this backend, for fleets that mix servers with different health
+	// routes (vLLM answers /v1/models, Groq /openai/v1/models).
+	HealthCheckPath string `json:"health_check_path"`
 }
 
 // Tracing configures OpenTelemetry trace export.
@@ -468,6 +472,9 @@ func Load(path string) (*Config, error) {
 	}
 	urlByName := make(map[string]string, len(cfg.Backends))
 	for i, b := range cfg.Backends {
+		if b.HealthCheckPath != "" && !strings.HasPrefix(b.HealthCheckPath, "/") {
+			return nil, fmt.Errorf("config %s: backend %s: health_check_path must start with /", path, b.Name)
+		}
 		if prev, ok := urlByName[b.Name]; ok && prev != b.URL {
 			return nil, fmt.Errorf("config %s: backend name %q is used for two different urls", path, b.Name)
 		}

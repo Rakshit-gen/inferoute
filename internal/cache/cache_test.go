@@ -23,14 +23,26 @@ type fakeNuclaDB struct {
 	stored    map[string]map[string]string // id -> metadata
 	nextScore float32                      // distance reported by /v1/search
 	auth      string                       // last Authorization header seen
+	noTenant  bool                         // the store lost its tenant, as after a restart on empty disk
 }
 
 func newFakeNuclaDB() *fakeNuclaDB { return &fakeNuclaDB{stored: map[string]map[string]string{}} }
 
 func (f *fakeNuclaDB) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/tenants", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("POST /v1/tenants", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.noTenant = false
+		f.mu.Unlock()
+	})
 	mux.HandleFunc("POST /v1/vectors", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		lost := f.noTenant
+		f.mu.Unlock()
+		if lost {
+			http.Error(w, `{"code":"NOT_FOUND","error":"tenant not found"}`, http.StatusNotFound)
+			return
+		}
 		var body struct {
 			ID       string            `json:"id"`
 			Metadata map[string]string `json:"metadata"`
@@ -327,5 +339,16 @@ func TestEnsureTenantLoopRetries(t *testing.T) {
 	New(Config{NuclaDBAddr: srv.URL, TenantID: "t"}).EnsureTenantLoop(context.Background(), time.Millisecond)
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d", calls.Load())
+	}
+}
+
+// A store that comes back without the tenant (restarted on an empty disk)
+// must not leave the cache off until the gateway restarts.
+func TestStoreRecreatesLostTenant(t *testing.T) {
+	c, db := testCache(t, Config{})
+	db.noTenant = true
+	store(t, c, "s", key("what is go"), "a language", "application/json")
+	if !lookup(t, c, key("what is go")).Hit {
+		t.Fatal("entry stored after recreating the tenant was not served")
 	}
 }

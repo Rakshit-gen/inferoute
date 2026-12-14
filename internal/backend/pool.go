@@ -42,6 +42,7 @@ type Backend struct {
 	URL        *url.URL
 	PathPrefix string
 	APIKey     string
+	HealthPath string // overrides the pool-wide health check path
 	Models     []string
 	Weight     int
 	// MaxConcurrent caps in-flight requests; 0 means no cap.
@@ -149,7 +150,7 @@ func NewPool(specs []config.Backend, strategy ...string) (*Pool, error) {
 		}
 		b, ok := seen[s.Name]
 		if !ok {
-			b = &Backend{Name: s.Name, URL: u, PathPrefix: s.PathPrefix, APIKey: s.APIKey, Weight: s.Weight, MaxConcurrent: s.MaxConcurrent, state: &state{}}
+			b = &Backend{Name: s.Name, URL: u, PathPrefix: s.PathPrefix, APIKey: s.APIKey, HealthPath: s.HealthCheckPath, Weight: s.Weight, MaxConcurrent: s.MaxConcurrent, state: &state{}}
 			b.healthy.Store(true) // assume healthy until the first check
 			seen[s.Name] = b
 			p.all = append(p.all, b)
@@ -554,6 +555,9 @@ func (p *Pool) check(ctx context.Context, b *Backend, path string) {
 	}
 	defer b.checking.Store(false)
 
+	if b.HealthPath != "" {
+		path = b.HealthPath
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, p.HealthTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, b.URL.JoinPath(path).String(), nil)
