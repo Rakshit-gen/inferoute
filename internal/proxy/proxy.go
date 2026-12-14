@@ -475,7 +475,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metrics.Failovers.WithLabelValues(b.Name).Inc()
 		if res.failure != nil {
 			failure = res.failure
-			if res.failure.status != http.StatusTooManyRequests { // 429 means busy, not broken
+			switch {
+			case res.unreachable:
+				pool.MarkUnhealthy(b) // down, like a refused connection
+			case res.failure.status != http.StatusTooManyRequests: // 429 means busy, not broken
 				pool.ReportFailure(b)
 			}
 		} else if res.connected {
@@ -732,6 +735,7 @@ type outcome struct {
 	meter       *usage.Meter     // nil when the response could not be metered
 	truncated   bool             // the response stopped before its end
 	failure     *upstreamFailure // set when the backend answered with an error
+	unreachable bool             // a CDN in front of the backend could not reach it
 }
 
 // upstreamFailure is a retryable error response, kept to relay if no other
@@ -763,6 +767,19 @@ const maxFailureBody = 64 << 10
 // and asking another would pay for the answer twice.
 func retryable(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+}
+
+// unreachable reports whether status is one a CDN in front of the backend
+// (Cloudflare's 521, 522, 523 and 530) sends when it could not reach the
+// origin at all. The request never got to the engine, so it is as safe to
+// retry as a refused connection, and the backend is as down as one. 524 is
+// not here: the origin took the request and may be generating.
+func unreachable(status int) bool {
+	switch status {
+	case 521, 522, 523, 530:
+		return true
+	}
+	return false
 }
 
 // delivery follows one request through http.Transport to answer whether the
@@ -868,6 +885,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, model string, 
 	}
 	defer resp.Body.Close()
 
+	if unreachable(resp.StatusCode) {
+		// The CDN's page is HTML about its own network; callers get an
+		// OpenAI-style error instead.
+		log.Printf("inferoute: backend %s is unreachable behind its CDN (%d)", b.Name, resp.StatusCode)
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{
+			"message": "backend " + b.Name + " is unreachable", "type": apierr.Server, "code": "upstream_unreachable",
+		}})
+		return outcome{connected: true, failure: &upstreamFailure{http.StatusBadGateway, http.Header{"Content-Type": {"application/json"}}, body, b.Name}, unreachable: true}
+	}
 	if retryable(resp.StatusCode) {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxFailureBody))
 		return outcome{connected: true, failure: &upstreamFailure{resp.StatusCode, resp.Header, errBody, b.Name}}

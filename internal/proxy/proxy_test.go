@@ -1189,3 +1189,50 @@ func TestNoFallbackWhileTheModelIsHealthy(t *testing.T) {
 		t.Fatalf("healthy model fell back: %s", rec.Body)
 	}
 }
+
+// A CDN that cannot reach its origin (Cloudflare 530 here, as a stopped
+// server behind Cloudflare answers) means the engine never saw the request:
+// another backend gets it, the caller sees no HTML, and the backend is taken
+// out like one that refused the connection, so model fallbacks can take over.
+func TestCDNUnreachableOriginIsRetriedAndTakenOut(t *testing.T) {
+	var calls atomic.Int32
+	gone := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(530)
+		io.WriteString(w, "<!doctype html><title>origin unreachable</title>")
+	})
+	pool := testPool(t,
+		config.Backend{Name: "gone", URL: gone, Models: []string{"m", "solo"}},
+		config.Backend{Name: "live", URL: modelServer(t, true), Models: []string{"m"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"small"}},
+	)
+	h := New(pool)
+	h.SetFallbacks(map[string][]string{"solo": {"small"}})
+
+	// With another backend for the model, the caller never notices.
+	for range 4 {
+		if rec := post(h, `{"model":"m"}`); rec.Code != 200 || rec.Header().Get("X-Inferoute-Backend") != "live" {
+			t.Fatalf("got %d from %q: %s", rec.Code, rec.Header().Get("X-Inferoute-Backend"), rec.Body)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("unreachable backend asked %d times, want 1 before it is taken out", n)
+	}
+
+	// With no other backend, the caller gets JSON, and the next request
+	// goes to the fallback model while the backend is out.
+	pool = testPool(t,
+		config.Backend{Name: "gone", URL: gone, Models: []string{"solo"}},
+		config.Backend{Name: "small", URL: modelServer(t, true), Models: []string{"small"}},
+	)
+	h = New(pool)
+	h.SetFallbacks(map[string][]string{"solo": {"small"}})
+	rec := post(h, `{"model":"solo"}`)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"upstream_unreachable"`) || strings.Contains(rec.Body.String(), "<") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if rec := post(h, `{"model":"solo"}`); rec.Code != 200 || rec.Header().Get("X-Inferoute-Fallback") != "solo -> small" {
+		t.Fatalf("fallback: %d %q %s", rec.Code, rec.Header().Get("X-Inferoute-Fallback"), rec.Body)
+	}
+}
