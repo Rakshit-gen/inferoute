@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+Changes from running a vLLM server behind Cloudflare as a backend:
+
+- `backends[].health_check_path` (new) replaces the global path for one
+  backend, so fleets can mix servers with different health routes. A vLLM
+  server behind an authenticating proxy may answer only `/v1/models`; Groq
+  needs `/openai/v1/models`.
+- A Cloudflare `521`, `522`, `523` or `530` (origin unreachable) is retried on
+  another backend and takes the backend out like a refused connection, so
+  model fallbacks take over. Callers get a JSON `502 upstream_unreachable`
+  instead of the CDN's HTML page. `524` is still relayed: the origin had the
+  request.
+- Cache scopes compare request fields by value, not spelling: `"a\/b"` and
+  `"a/b"`, or object keys in another order, now share entries. Numbers keep
+  their exact text. Entries whose fields were spelled unusually miss once.
+
 Fixes from an audit of routing, budgets and hostile input. Behaviour that
 changed:
 
