@@ -2,6 +2,9 @@
 
 ## 0.4.0 (2026-12-14)
 
+Built with Go 1.26.12 and golang.org/x/net 0.64.0, which fix five
+vulnerabilities in `net/http`, HTTP/2 and `mime/multipart`.
+
 Changes from running a vLLM server behind Cloudflare as a backend:
 
 - `backends[].health_check_path` (new) replaces the global path for one
