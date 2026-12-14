@@ -16,6 +16,9 @@ Changes from running a vLLM server behind Cloudflare as a backend:
 - Cache scopes compare request fields by value, not spelling: `"a\/b"` and
   `"a/b"`, or object keys in another order, now share entries. Numbers keep
   their exact text. Entries whose fields were spelled unusually miss once.
+- A cache store that comes back without its tenant (restarted on an empty
+  disk) no longer turns the cache off until the gateway restarts: the next
+  store recreates the tenant.
 
 Fixes from an audit of routing, budgets and hostile input. Behaviour that
 changed:

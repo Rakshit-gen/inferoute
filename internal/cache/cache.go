@@ -314,6 +314,15 @@ func (c *Cache) Store(ctx context.Context, scope string, key Key, vec []float32,
 		"id": idFor(scope, key), "values": vec, "tenant_id": c.cfg.TenantID, "metadata": md,
 	})
 	resp, err := c.nucla(ctx, http.MethodPost, "/v1/vectors", reqBody)
+	if err == nil && resp.StatusCode == http.StatusNotFound {
+		// The tenant is gone (the store restarted on an empty disk). It is
+		// only created at startup, so recreate it here and try once more.
+		resp.Body.Close()
+		if err := c.EnsureTenant(ctx); err != nil {
+			return fmt.Errorf("storing in cache: %w", err)
+		}
+		resp, err = c.nucla(ctx, http.MethodPost, "/v1/vectors", reqBody)
+	}
 	if err != nil {
 		return fmt.Errorf("storing in cache: %w", err)
 	}
