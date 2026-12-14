@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-14)
 
 Changes from running a vLLM server behind Cloudflare as a backend:
 
