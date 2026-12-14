@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -333,6 +334,24 @@ func TestHealthCheckJoinsBasePath(t *testing.T) {
 	runProbes(t, p, "/healthz")
 	if got != "/base/healthz" {
 		t.Fatalf("probe path = %q", got)
+	}
+}
+
+func TestBackendHealthPathOverridesPoolPath(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{}
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { mu.Lock(); got[name] = r.URL.Path; mu.Unlock() }
+	}
+	p := mustPool(t, []config.Backend{
+		{Name: "vllm", URL: probeServer(t, record("vllm")), Models: []string{"m"}, HealthCheckPath: "/v1/models"},
+		{Name: "groq", URL: probeServer(t, record("groq")), Models: []string{"m"}},
+	})
+	runProbes(t, p, "/openai/v1/models")
+	mu.Lock()
+	defer mu.Unlock()
+	if got["vllm"] != "/v1/models" || got["groq"] != "/openai/v1/models" {
+		t.Fatalf("probe paths = %v", got)
 	}
 }
 
