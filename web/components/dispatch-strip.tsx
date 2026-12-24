@@ -21,7 +21,7 @@ function Node({
           : 'border-line text-ink'
   return (
     <div className={`shrink-0 rounded border ${ring} bg-panel px-3 py-1.5 text-center`}>
-      <div className="font-mono text-xs">{label}</div>
+      <div className="text-[13px] font-medium">{label}</div>
       {sub && <div className="mono-num text-[0.65rem] text-ink-dim">{sub}</div>}
     </div>
   )

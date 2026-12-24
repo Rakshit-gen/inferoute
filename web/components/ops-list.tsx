@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
  * Drawings loop only while their row is on screen (the .on class); reduced motion shows the end state.
  */
 
-const T = { fontFamily: 'var(--font-mono), monospace', fontSize: 10 } as const
+const T = { fontFamily: 'var(--font-sans), sans-serif', fontSize: 11 } as const
 const C = { ...T, textAnchor: 'middle' } as const
 
 const ART: Record<string, React.ReactNode> = {
