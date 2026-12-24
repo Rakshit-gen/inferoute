@@ -1,6 +1,9 @@
 'use client'
 
+import Link from 'next/link'
 import { useState } from 'react'
+import { Owl } from '@/components/owl'
+import { Skeleton } from '@/components/empty-gateway'
 import { useConnections, type PublicConnection, type ProbeResult } from '@/lib/use-connections'
 import { ms } from '@/lib/format'
 
@@ -41,14 +44,14 @@ export default function ConnectionsPage() {
       </div>
 
       <form onSubmit={submit} className="panel space-y-3 p-4">
-        <div className="eyebrow">add a gateway</div>
+        <div className="eyebrow">Add a gateway</div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
-            <span className="eyebrow mb-1 block">name (optional)</span>
+            <span className="eyebrow mb-1 block">Name (optional)</span>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-us-east" className={inputCls} />
           </label>
           <label className="block">
-            <span className="eyebrow mb-1 block">gateway url</span>
+            <span className="eyebrow mb-1 block">Gateway URL</span>
             <input
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -59,7 +62,7 @@ export default function ConnectionsPage() {
           </label>
         </div>
         <label className="block">
-          <span className="eyebrow mb-1 block">api key (optional)</span>
+          <span className="eyebrow mb-1 block">API key (optional)</span>
           <input
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
@@ -74,14 +77,24 @@ export default function ConnectionsPage() {
           disabled={add.isPending || !url.trim()}
           className="key key-ink key-sm"
         >
-          {add.isPending ? 'adding…' : 'Add connection'}
+          {add.isPending ? 'Adding…' : 'Add connection'}
         </button>
       </form>
 
       <section className="panel divide-y divide-line">
-        {isLoading && <p className="p-4 text-sm text-ink-dim">loading…</p>}
+        {isLoading && <Skeleton layout="list" />}
         {!isLoading && connections.length === 0 && (
-          <p className="p-4 text-sm text-ink-dim">No connections yet.</p>
+          <div className="flex items-center gap-4 p-5">
+            <Owl className="h-10 w-10 shrink-0" />
+            <div className="text-sm">
+              <div className="font-medium text-ink">No gateways yet</div>
+              <p className="text-ink-dim">
+                Add one with the form above. Nothing running yet? The{' '}
+                <Link href="/docs#getting-started" className="text-route hover:underline">setup guide</Link> walks through it,
+                with mock servers if you have no GPU.
+              </p>
+            </div>
+          </div>
         )}
         {connections.map((c) => (
           <ConnectionRow

@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchBackends, fetchConfig, sendChat, ChatResult, NoGatewayError } from '@/lib/api'
 import { useConnections } from '@/lib/use-connections'
 import { DispatchTrace } from '@/components/dispatch-strip'
-import { EmptyGateway } from '@/components/empty-gateway'
+import { GatewayGate } from '@/components/empty-gateway'
 import { ms } from '@/lib/format'
 
 function prettyBody(body: string): string {
@@ -38,7 +38,7 @@ function explain(status: number): string | null {
 }
 
 export default function Playground() {
-  const { active, isLoading: connLoading } = useConnections()
+  const { active } = useConnections()
   const ready = Boolean(active)
   const { data: backends } = useQuery({ queryKey: ['backends'], queryFn: fetchBackends, enabled: ready, retry: false })
   const { data: config } = useQuery({ queryKey: ['config'], queryFn: fetchConfig, enabled: ready, retry: false })
@@ -91,24 +91,13 @@ export default function Playground() {
 
   const shownContent = result?.content ?? (live || null)
 
-  if (!connLoading && !active) {
-    return (
-      <div className="space-y-6">
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Playground</h1>
-        <EmptyGateway />
-      </div>
-    )
-  }
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Playground</h1>
-        <p className="text-sm text-ink-dim">
-          Send one completion through your active gateway and see how it was routed.
-        </p>
-      </div>
-
+    <GatewayGate
+      title="Playground"
+      blurb="Send one completion through your active gateway and see how it was routed."
+      layout="playground"
+      empty={{ title: 'Connect a gateway to send test requests', body: 'Pick a model, send a prompt, and see which server answered, how long it took, and whether it came from the cache.' }}
+    >
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <section className="panel space-y-4 p-4">
           <div>
@@ -227,6 +216,6 @@ export default function Playground() {
           )}
         </section>
       </div>
-    </div>
+    </GatewayGate>
   )
 }

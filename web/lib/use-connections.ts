@@ -34,11 +34,20 @@ async function jsonFetch(url: string, init?: RequestInit) {
   return body
 }
 
+export const CONN_HINT = 'inferoute:connections'
+
 export function useConnections() {
   const qc = useQueryClient()
   const query = useQuery<ConnectionsResponse>({
     queryKey: ['connections'],
-    queryFn: () => jsonFetch('/api/connections'),
+    queryFn: async () => {
+      const d: ConnectionsResponse = await jsonFetch('/api/connections')
+      // remembered so the next visit can show the empty state straight away (see GatewayGate)
+      try {
+        localStorage.setItem(CONN_HINT, String(d.connections?.length ?? 0))
+      } catch {}
+      return d
+    },
     retry: false,
   })
 

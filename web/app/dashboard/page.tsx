@@ -9,33 +9,21 @@ import { BackendBoard } from '@/components/backend-board'
 import { Traffic } from '@/components/traffic'
 import { RoutingTable } from '@/components/routing-table'
 import { CachePanel } from '@/components/cache-panel'
-import { EmptyGateway } from '@/components/empty-gateway'
+import { GatewayGate } from '@/components/empty-gateway'
 
 export default function Dashboard() {
-  const { active, isLoading: connLoading } = useConnections()
+  const { active } = useConnections()
   const gatewayReady = Boolean(active)
   const { view, rateHistory, latencyHistory } = useMetrics(4000, gatewayReady)
   const { data: backends } = useQuery({ queryKey: ['backends'], queryFn: fetchBackends, refetchInterval: 5000, enabled: gatewayReady })
   const { data: config } = useQuery({ queryKey: ['config'], queryFn: fetchConfig, refetchInterval: 15000, enabled: gatewayReady })
 
-  if (!connLoading && !active) {
-    return (
-      <div className="space-y-6">
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Dispatch</h1>
-        <EmptyGateway />
-      </div>
-    )
-  }
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Dispatch</h1>
-        <p className="text-sm text-ink-dim">
-          Every request that hits inferoute takes this path. Live from the gateway.
-        </p>
-      </div>
-
+    <GatewayGate
+      title="Dispatch"
+      blurb="Every request that hits inferoute takes this path. Live from the gateway."
+      empty={{ title: 'Connect a gateway to see live traffic', body: 'Backends, request rate, latency and cache hits show up here as soon as a gateway is connected.' }}
+    >
       <DispatchStrip
         rateLimit={config?.rate_limit.enabled ?? false}
         cache={config?.cache.enabled ?? false}
@@ -51,6 +39,6 @@ export default function Dashboard() {
           <CachePanel metrics={view} />
         </div>
       </div>
-    </div>
+    </GatewayGate>
   )
 }
