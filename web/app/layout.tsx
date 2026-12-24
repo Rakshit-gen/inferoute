@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { ClerkProvider } from '@clerk/nextjs'
-import { IBM_Plex_Sans, Fragment_Mono, Ms_Madi, Caveat } from 'next/font/google'
+import { IBM_Plex_Sans, Fragment_Mono, Ms_Madi, Gochi_Hand } from 'next/font/google'
 import './globals.css'
 import { Providers } from './providers'
 import { Nav } from '@/components/nav'
@@ -9,7 +9,7 @@ import { THEME_INIT } from '@/lib/theme'
 const sans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-sans' })
 const mono = Fragment_Mono({ subsets: ['latin'], weight: '400', variable: '--font-mono' })
 const script = Ms_Madi({ subsets: ['latin'], weight: '400', variable: '--font-script' })
-const hand = Caveat({ subsets: ['latin'], weight: ['500', '600'], variable: '--font-hand' })
+const hand = Gochi_Hand({ subsets: ['latin'], weight: '400', variable: '--font-hand' })
 
 export const metadata: Metadata = {
   title: 'inferoute',
