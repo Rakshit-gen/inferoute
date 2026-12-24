@@ -4,10 +4,9 @@ import { Arrow } from '@/components/arrow'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
-import { ThemeToggle } from '@/components/theme-toggle'
 import { SignedIn, SignedOut, SignInButton, SignUpButton, UserButton, useAuth } from '@clerk/nextjs'
 import { fetchMetricsText } from '@/lib/api'
-import { Logo } from '@/components/logo'
+import { Owl } from '@/components/owl'
 import { parsePrometheus, summarize } from '@/lib/metrics'
 import { useEffect, useRef, useState } from 'react'
 
@@ -62,7 +61,7 @@ export function Nav() {
     <header className="relative z-20 border-b border-line bg-void">
       <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3 sm:gap-6">
         <Link href="/" className="flex shrink-0 items-center gap-2 font-display text-lg font-bold tracking-tight text-ink">
-          <Logo className="h-6 w-6" />
+          <Owl className="h-7 w-7" />
           <span>infer<span className="text-route">oute</span></span>
         </Link>
         <SignedIn>
@@ -98,7 +97,6 @@ export function Nav() {
           <a href={GITHUB} target="_blank" rel="noreferrer" className="hidden hover:text-ink sm:inline">
             GitHub ↗
           </a>
-          <ThemeToggle />
           <SignedOut>
             <SignInButton mode="modal" forceRedirectUrl="/dashboard">
               <button className="key key-sm">Sign in</button>

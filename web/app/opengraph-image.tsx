@@ -13,6 +13,7 @@ const lines = Array.from({ length: 9 }, (_, i) => {
 })
 
 export default async function OG() {
+  const owl = `data:image/svg+xml;base64,${(await readFile(join(process.cwd(), 'app/icon.svg'))).toString('base64')}`
   const font = (w: number) => readFile(join(process.cwd(), `assets/og/plex-${w}.ttf`))
   return new ImageResponse(
     (
@@ -22,7 +23,10 @@ export default async function OG() {
             <path key={i} d={d} fill="none" stroke="#0a0a0a" strokeOpacity={i % 4 === 0 ? 0.16 : 0.08} strokeWidth={i % 4 === 0 ? 2 : 1.2} />
           ))}
         </svg>
-        <div style={{ display: 'flex', fontSize: 34, fontWeight: 600 }}>inferoute</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 18, fontSize: 34, fontWeight: 600 }}>
+          <img src={owl} width={56} height={56} alt="" />
+          inferoute
+        </div>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ fontSize: 76, fontWeight: 600, lineHeight: 1.04, letterSpacing: -2, maxWidth: 900 }}>One OpenAI endpoint for all your GPU servers</div>
           <div style={{ marginTop: 28, fontSize: 30, color: '#5a5a55', maxWidth: 900 }}>
