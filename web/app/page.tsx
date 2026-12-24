@@ -36,18 +36,28 @@ const ops = [
 function Head({ title, children }: { title: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="max-w-xl">
-      <h2 className="font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.02em] sm:text-[2.4rem]">{title}</h2>
+      <h2 className="font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.02em] text-ink-dim sm:text-[2.4rem]">{title}</h2>
       {children && <div className="mt-4 space-y-3 leading-relaxed text-ink-dim">{children}</div>}
     </div>
   )
 }
 
-// One word per heading written by hand, the way you'd mark it up on a whiteboard.
+// Two-tone headings: the phrase that matters in full ink, the rest of the line steps back.
 function S({ children }: { children: React.ReactNode }) {
-  return <span className="font-hand text-[1.08em] font-normal leading-[0.9] tracking-normal text-route [-webkit-text-stroke:0.022em_currentColor]">{children}</span>
+  return <span className="text-ink">{children}</span>
 }
 
 const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
+// the same split with the panel on the left, to vary the rhythm down the page
+const flip = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[1.1fr_0.9fr] lg:items-start lg:gap-14 lg:[&>*:first-child]:order-2'
+
+// Measured numbers, all from the README benchmarks.
+const stats = [
+  ['0.5 ms', 'added at p50 by the gateway'],
+  ['0', 'failed requests of ~700k with a server killed mid-run'],
+  ['0.80 ms', 'for a cache hit, against 705.7 ms for a miss'],
+  ['93.5%', 'prefix cache hits with prefix_affinity, 71.5% with round robin'],
+]
 
 export default function Landing() {
   return (
@@ -59,8 +69,8 @@ export default function Landing() {
         {/* shader behind the hero copy */}
         <HeroShader className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
         <div className="relative mx-auto max-w-3xl text-center">
-          <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
-            <S>One</S> OpenAI endpoint for all your GPU servers
+          <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] text-ink-dim sm:text-[4rem]">
+            <S>One OpenAI endpoint</S> for all your GPU servers
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
             inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
@@ -100,7 +110,7 @@ export default function Landing() {
 
       {/* drop-in */}
       <section className={split}>
-        <Head title={<>Change <S>one line</S> in your code</>}>
+        <Head title={<><S>Change one line</S> in your code</>}>
           <p>
             Your servers already speak the OpenAI API, and so does inferoute. Point any OpenAI SDK at the gateway and the
             rest of your code stays the same.
@@ -129,7 +139,7 @@ export default function Landing() {
 
       <StrategyRail
         heading={
-          <Head title={<>Five ways to <S>pick</S> a server</>}>
+          <Head title={<><S>Five ways</S> to pick a server</>}>
             <p>
               Set one with load_balancing in the config. Each picks among the healthy servers for the model you asked for.
             </p>
@@ -138,7 +148,7 @@ export default function Landing() {
       />
 
       <section className={split}>
-        <Head title="Follow-up turns go back to the server that remembers them">
+        <Head title={<><S>Follow-up turns</S> go back to the server that remembers them</>}>
           <p>
             Every chat turn resends the whole conversation. The server that answered the last turn still has it cached, so
             inferoute sends the next turn there, unless that server is much busier than the rest.
@@ -149,7 +159,7 @@ export default function Landing() {
       </section>
 
       <section>
-        <Head title={<>When a server <S>dies</S>, the others pick up its work</>}>
+        <Head title={<>When a server dies, <S>the others pick up its work</S></>}>
           <p>
             A real run, replayed as you scroll. Each frame follows the requests per second the gateway measured while one
             of three servers was killed and started again.
@@ -158,8 +168,19 @@ export default function Landing() {
         <FailoverSequence />
       </section>
 
-      <section className={split}>
-        <Head title={<>Retries that <S>never</S> charge you twice</>}>
+      <section className="!py-0">
+        <dl className="grid grid-cols-2 lg:grid-cols-4">
+          {stats.map(([n, l], i) => (
+            <div key={n} className={`px-2 py-10 sm:px-6 sm:py-14 ${i % 2 ? 'border-l border-line' : ''} ${i > 1 ? 'border-t border-line lg:border-t-0' : ''} ${i === 2 ? 'lg:border-l' : ''}`}>
+              <dt className="mono-num font-display text-[2.2rem] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-[3rem]">{n}</dt>
+              <dd className="mt-3 max-w-[15rem] text-[14px] leading-snug text-ink-dim">{l}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section className={`${split} band`}>
+        <Head title={<><S>Retries</S> that never charge you twice</>}>
           <p>
             A retry is only safe if the first server never started on the request. Once it might have, the request stays
             put, because generating the answer twice means paying for it twice.
@@ -178,8 +199,8 @@ export default function Landing() {
         </Panel>
       </section>
 
-      <section className={split}>
-        <Head title={<>A budget for every <S>team</S></>}>
+      <section className={flip}>
+        <Head title={<><S>A budget</S> for every team</>}>
           <p>
             Each API key gets its own rate limit, token budget, concurrency cap, allowed models and priority. The batch job
             waits behind people, and an intern key stays on the small model.
@@ -202,8 +223,8 @@ export default function Landing() {
         </Panel>
       </section>
 
-      <section>
-        <Head title={<>The <S>numbers</S></>}>
+      <section className="band band-ink">
+        <Head title={<><S>The numbers</S></>}>
           <p>
             Every figure here comes from cmd/loadtest on one dev machine, with the load generator, mock backends and
             gateway sharing the same cores. Compare one bar with another, not with your own hardware.
@@ -215,12 +236,12 @@ export default function Landing() {
       </section>
 
       <section>
-        <Head title="Ready for production" />
+        <Head title={<><S>Ready</S> for production</>} />
         <OpsList ops={ops} />
       </section>
 
       <section id="install" className={`${split} scroll-mt-20`}>
-        <Head title="Install">
+        <Head title={<S>Install</S>}>
           <p>One Go binary you run next to your servers, set up with one JSON file. MIT licensed, not a hosted service.</p>
           <p>
             Then add the gateway on{' '}

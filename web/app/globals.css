@@ -825,3 +825,40 @@ button:hover > .dock-item .dock-tip,
     stroke-dasharray: none;
   }
 }
+
+/* Bands: a section whose background runs the full width of the screen, to break up the page. */
+.ruled > .band::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 100vw;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--ink) 4%, var(--void));
+  z-index: -1;
+}
+.ruled > .band {
+  isolation: isolate;
+}
+/* An inverted band: dark in the light theme, a lifted panel in the dark one. */
+:root:not([data-theme='dark']) .band-ink::after {
+  background: #0e0e10;
+}
+:root:not([data-theme='dark']) .band-ink {
+  color-scheme: dark;
+  --void: #0e0e10;
+  --panel: #151518;
+  --panel-2: #1b1b1f;
+  --line: #2a2a2f;
+  --ink: #f4f4f0;
+  --ink-dim: #a3a39e;
+  --ink-body: #cfcfca;
+  --route: #6ea8ff;
+  --cache: #a78bfa;
+  --alert: #f87171;
+  --warn: #f5b94a;
+  --ok: #4ade80;
+  color: var(--ink);
+}
+[data-theme='dark'] .band-ink::after {
+  background: #141417;
+}
