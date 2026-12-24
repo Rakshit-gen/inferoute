@@ -13,6 +13,7 @@
   "dependencies": {
     "@clerk/nextjs": "^6.39.6",
     "@tanstack/react-query": "5.51.1",
+    "lenis": "^1.3.32",
     "motion": "^15.0.3",
     "next": "15.5.29",
     "react": "18.3.1",
