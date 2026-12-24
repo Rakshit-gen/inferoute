@@ -114,65 +114,50 @@ const EVENTS = [
 
 export function FailoverSequence() {
   const sec = useRef<HTMLElement>(null)
-  const cv = useRef<HTMLCanvasElement>(null)
-  const imgs = useRef<HTMLImageElement[]>([])
-  const last = useRef(-1)
+  const vid = useRef<HTMLVideoElement>(null)
   const bar = useRef<HTMLDivElement>(null)
   const [step, setStep] = useState(0)
   const stepRef = useRef(0)
+  const [near, setNear] = useState(false)
   const theme = useTheme()
 
+  // The clip (about 700 KB) loads once the section is a screen or so away.
   useEffect(() => {
-    imgs.current = []
-    last.current = -1
-    const dir = theme === 'dark' ? 'failover-dark' : 'failover'
-    const load = (i: number) => {
-      if (imgs.current[i]) return
-      const im = new Image()
-      im.decoding = 'async'
-      im.onload = () => {
-        if (i === 0 || i === last.current) last.current = -1
-      }
-      im.src = `/${dir}/${String(i).padStart(3, '0')}.webp`
-      imgs.current[i] = im
-    }
-    load(0)
-    // The other frames load once the section is a screen or so away.
-    const io = new IntersectionObserver(
-      ([e]) => {
-        if (!e.isIntersecting) return
-        for (let i = 1; i < SEQ; i++) load(i)
-        io.disconnect()
-      },
-      { rootMargin: '150% 0px' },
-    )
+    const io = new IntersectionObserver(([e]) => e.isIntersecting && (setNear(true), io.disconnect()), { rootMargin: '150% 0px' })
     if (sec.current) io.observe(sec.current)
     return () => io.disconnect()
-  }, [theme])
+  }, [])
 
   useFrame(() => {
-    const c = cv.current
-    if (!c) return
     const p = pinProgress(sec.current)
-    let i = Math.round(p * (SEQ - 1))
+    const i = Math.round(p * (SEQ - 1))
     let s = 0
     EVENTS.forEach((e, k) => {
       if (i >= e.at) s = k
     })
     if (stepRef.current !== s) setStep((stepRef.current = s))
     if (bar.current) bar.current.style.transform = `scaleX(${p})`
-    // A frame that has not arrived yet: draw the nearest earlier one that has.
-    while (i > 0 && !imgs.current[i]?.complete) i--
-    const im = imgs.current[i]
-    if (!im?.complete || !im.naturalWidth || i === last.current) return
-    last.current = i
-    c.getContext('2d')!.drawImage(im, 0, 0, c.width, c.height)
+    const v = vid.current
+    if (!v || !v.duration || v.seeking) return
+    const t = Math.min(v.duration - 0.01, p * v.duration)
+    if (Math.abs(v.currentTime - t) > 0.02) v.currentTime = t
   })
 
   return (
-    <section ref={sec} className="relative h-[210vh]" aria-label="vllm-b is killed and restarted, replayed as you scroll">
+    <section ref={sec} className="relative h-[160vh] sm:h-[210vh]" aria-label="vllm-b is killed and restarted, replayed as you scroll">
       <div className="sticky top-0 flex h-screen flex-col justify-center gap-6 py-16">
-        <canvas ref={cv} width={1200} height={720} className="mx-auto aspect-[5/3] w-full max-w-5xl mix-blend-multiply" />
+        <video
+          ref={vid}
+          key={theme}
+          src={near ? `/failover${theme === 'dark' ? '-dark' : ''}.mp4` : undefined}
+          poster={`/failover${theme === 'dark' ? '-dark' : ''}.webp`}
+          muted
+          playsInline
+          preload="auto"
+          width={1200}
+          height={720}
+          className="mx-auto aspect-[5/3] w-full max-w-5xl mix-blend-multiply dark:mix-blend-normal"
+        />
         <div className="mx-auto w-full max-w-3xl">
           <div className="relative h-px bg-line">
             <div ref={bar} className="absolute inset-0 origin-left bg-ink" style={{ transform: 'scaleX(0)' }} />
