@@ -399,10 +399,35 @@ export function InstallTabs() {
       }
       footer={<span>{cur.note}</span>}
     >
-      <pre key={i} className="tab-in overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed text-ink sm:p-5">
-        {cur.code}
-      </pre>
+      <Steps key={i} code={cur.code} />
     </Panel>
+  )
+}
+
+// The commands, numbered, with the one to run next lit. Steps every 1.8 s while on screen.
+function Steps({ code }: { code: string }) {
+  const lines = code.split('\n')
+  const ref = useRef<HTMLPreElement>(null)
+  const [at, setAt] = useState(0)
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || lines.length < 2) return
+    let id = 0
+    const io = new IntersectionObserver(([e]) => {
+      clearInterval(id)
+      if (e.isIntersecting) id = window.setInterval(() => setAt((a) => (a + 1) % lines.length), 1800)
+    })
+    if (ref.current) io.observe(ref.current)
+    return () => (io.disconnect(), clearInterval(id))
+  }, [lines.length])
+  return (
+    <pre ref={ref} className="tab-in overflow-x-auto py-3 font-mono text-[12.5px] leading-relaxed text-ink-dim sm:py-4">
+      {lines.map((l, k) => (
+        <div key={k} data-on={k === at} className="step-line flex gap-4 px-4 py-1 sm:px-5">
+          <span className="w-4 shrink-0 select-none text-right opacity-50">{k + 1}</span>
+          <span className="whitespace-pre">{l}</span>
+        </div>
+      ))}
+    </pre>
   )
 }
 
