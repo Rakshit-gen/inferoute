@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { DottedRibbon } from '@/components/dotted-ribbon'
 import {
   AffinityGrids,
+  BenchmarkSketches,
   FailoverStream,
   GatewayDiagram,
   InstallLine,
@@ -334,6 +335,18 @@ export default function Landing() {
 ]`}
           </pre>
         </Panel>
+      </section>
+
+      <section>
+        <Head title={<>The <S>numbers</S></>}>
+          <p>
+            Every figure here comes from cmd/loadtest on one dev machine, with the load generator, mock backends and
+            gateway sharing the same cores. Compare one bar with another, not with your own hardware.
+          </p>
+        </Head>
+        <div className="mt-10">
+          <BenchmarkSketches />
+        </div>
       </section>
 
       <section>

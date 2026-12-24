@@ -700,3 +700,154 @@ export function InstallTabs() {
     </Panel>
   )
 }
+
+/* ------------------------------------------------- benchmarks, sketched */
+
+// Seeded so the server and the browser draw the same wobble.
+function rng(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+// A pen line: a slight bow in the middle and ends that miss by a pixel.
+function pen(r: () => number, x1: number, y1: number, x2: number, y2: number) {
+  const j = () => (r() - 0.5) * 2
+  const len = Math.hypot(x2 - x1, y2 - y1)
+  const bow = Math.min(3, len * 0.015)
+  const nx = -(y2 - y1) / (len || 1)
+  const ny = (x2 - x1) / (len || 1)
+  const cx = (x1 + x2) / 2 + nx * bow * j()
+  const cy = (y1 + y2) / 2 + ny * bow * j()
+  return `M ${x1 + j()} ${y1 + j()} Q ${cx} ${cy} ${x2 + j()} ${y2 + j()}`
+}
+
+function penBox(r: () => number, x: number, y: number, w: number, h: number) {
+  return [pen(r, x, y, x + w, y), pen(r, x + w, y, x + w, y + h), pen(r, x + w, y + h, x, y + h), pen(r, x, y + h, x, y)].join(' ')
+}
+
+type SketchRow = { label: string; value: number; text: string; us?: boolean }
+
+/** Horizontal bars drawn like a whiteboard sketch: hatched fill, double pen outline, hand-written values. */
+function SketchBars({ id, rows, max, note }: { id: string; rows: SketchRow[]; max: number; note?: React.ReactNode }) {
+  const [ref, seen] = useSeen<HTMLDivElement>()
+  const W = 520
+  const LX = 150
+  const BW = 290
+  const RH = 38
+  const H = rows.length * RH + 16
+  const r = rng(id.length * 9973 + rows.length)
+  return (
+    <div ref={ref}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full overflow-visible" role="img" aria-label={rows.map((x) => `${x.label} ${x.text}`).join(', ')}>
+        <path d={pen(r, LX, 4, LX, H - 4)} fill="none" stroke="var(--ink-dim)" strokeWidth="1.2" strokeLinecap="round" />
+        {rows.map((row, i) => {
+          const y = 10 + i * RH
+          const w = Math.max(3, (row.value / max) * BW)
+          const h = RH - 14
+          const ink = row.us ? 'var(--ink)' : 'var(--ink-dim)'
+          const gap = row.us ? 4 : 6
+          const hatch = []
+          for (let k = -h; k < w; k += gap) hatch.push(pen(r, LX + k, y + h, LX + k + h, y))
+          const delay = `${i * 160}ms`
+          return (
+            <g key={row.label}>
+              <text x={LX - 12} y={y + h / 2 + 4} textAnchor="end" fontSize="12.5" fill={row.us ? 'var(--ink)' : 'var(--ink-dim)'} style={MONO}>
+                {row.label}
+              </text>
+              <clipPath id={`${id}-c${i}`}>
+                <rect x={LX} y={y} height={h} width={seen ? w : 0} style={{ transition: `width 900ms cubic-bezier(.2,.8,.2,1) ${delay}` }} />
+              </clipPath>
+              <g clipPath={`url(#${id}-c${i})`}>
+                <path d={hatch.join(' ')} fill="none" stroke={ink} strokeWidth={row.us ? 1.3 : 1} strokeOpacity={row.us ? 0.85 : 0.55} strokeLinecap="round" />
+                <path d={penBox(r, LX, y, w, h)} fill="none" stroke={ink} strokeWidth="1.4" strokeLinecap="round" />
+                <path d={penBox(r, LX, y, w, h)} fill="none" stroke={ink} strokeWidth="0.8" strokeOpacity="0.6" strokeLinecap="round" />
+              </g>
+              <text
+                x={LX + w + 10}
+                y={y + h / 2 + 6}
+                fontSize="20"
+                fill={row.us ? 'var(--ink)' : 'var(--ink-dim)'}
+                className="font-hand transition-opacity duration-500"
+                style={{ opacity: seen ? 1 : 0, transitionDelay: `${i * 160 + 700}ms` }}
+              >
+                {row.text}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+      {note && <p className="mt-2 font-hand text-[19px] leading-snug text-ink-dim">{note}</p>}
+    </div>
+  )
+}
+
+const BENCH: { id: string; title: string; meta: string; max: number; rows: SketchRow[]; note: React.ReactNode; foot: string }[] = [
+  {
+    id: 'ovh',
+    title: 'requests per second, 64 connections',
+    meta: 'more is better',
+    max: 140000,
+    rows: [
+      { label: 'direct', value: 140000, text: '~140k' },
+      { label: 'inferoute', value: 65000, text: '~65k', us: true },
+      { label: '+ auth', value: 62000, text: '~62k' },
+      { label: '+ redis limit', value: 35000, text: '~35k' },
+    ],
+    note: 'still tens of thousands a second, far more than any GPU behind it',
+    foot: 'near-zero-latency mock backend · medians of 3 runs',
+  },
+  {
+    id: 'aff',
+    title: 'p99, multi-turn chats',
+    meta: 'less is better',
+    max: 120,
+    rows: [
+      { label: 'round_robin', value: 115, text: '115 ms' },
+      { label: 'least_pending', value: 109, text: '109 ms' },
+      { label: 'prefix_affinity', value: 52.2, text: '52.2 ms', us: true },
+    ],
+    note: 'sending turns back to the warm cache halves the tail',
+    foot: '400 six-turn chats · 4 mock engines with prefix caching · medians of 5',
+  },
+  {
+    id: 'slow',
+    title: 'throughput with one slow backend',
+    meta: 'more is better',
+    max: 560,
+    rows: [
+      { label: 'round_robin', value: 196, text: '196/s' },
+      { label: 'least_pending', value: 473, text: '473/s' },
+      { label: 'least_latency', value: 519, text: '519/s', us: true },
+    ],
+    note: 'round robin keeps feeding the slow one and everything waits',
+    foot: '24 connections · 3 backends at 40 ms, 1 at 160 ms · medians of 5',
+  },
+  {
+    id: 'cache',
+    title: 'same prompt, asked twice',
+    meta: 'less is better',
+    max: 706,
+    rows: [
+      { label: 'cache miss', value: 705.7, text: '705.7 ms' },
+      { label: 'cache hit', value: 0.8, text: '0.80 ms', us: true },
+    ],
+    note: 'a hit never reaches the GPU',
+    foot: 'measured on 0.1.0 · backend delayed 700 ms · 20 trials',
+  },
+]
+
+export function BenchmarkSketches() {
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      {BENCH.map((b) => (
+        <Panel key={b.id} title={b.title} meta={b.meta} footer={<span>{b.foot}</span>}>
+          <SketchBars id={b.id} rows={b.rows} max={b.max} note={b.note} />
+        </Panel>
+      ))}
+    </div>
+  )
+}
