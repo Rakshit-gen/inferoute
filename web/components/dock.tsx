@@ -65,12 +65,12 @@ const GH =
   'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z'
 
 const pages = [
-  { href: '/', c: 'oklch(0.6 0.16 255)', label: 'Home', icon: I.home },
-  { href: '/docs', c: 'oklch(0.68 0.14 60)', label: 'Docs', icon: I.docs },
-  { href: '/dashboard', c: 'oklch(0.56 0.16 280)', label: 'Dashboard', icon: I.dashboard },
-  { href: '/playground', c: 'oklch(0.62 0.13 160)', label: 'Playground', icon: I.playground },
-  { href: '/connections', c: 'oklch(0.58 0.15 305)', label: 'Connections', icon: I.connections },
-  { href: '/settings', c: 'oklch(0.55 0.03 260)', label: 'Settings', icon: I.settings },
+  { href: '/', c: 'oklch(0.55 0 0)', label: 'Home', icon: I.home },
+  { href: '/docs', c: 'oklch(0.55 0 0)', label: 'Docs', icon: I.docs },
+  { href: '/dashboard', c: 'oklch(0.55 0 0)', label: 'Dashboard', icon: I.dashboard },
+  { href: '/playground', c: 'oklch(0.55 0 0)', label: 'Playground', icon: I.playground },
+  { href: '/connections', c: 'oklch(0.55 0 0)', label: 'Connections', icon: I.connections },
+  { href: '/settings', c: 'oklch(0.55 0 0)', label: 'Settings', icon: I.settings },
 ]
 
 function Tile({ label, c, active, children }: { label: string; c: string; active?: boolean; children: ReactNode }) {
@@ -159,7 +159,7 @@ export function Dock() {
         })}
         <span aria-hidden className="dock-sep" />
         <a href="https://github.com/Rakshit-gen/inferoute" target="_blank" rel="noreferrer" aria-label="GitHub" onClick={hop} className="outline-none">
-          <Tile label="GitHub" c="oklch(0.4 0.01 260)">
+          <Tile label="GitHub" c="oklch(0.55 0 0)">
             <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className="!h-[46%] !w-[46%]">
               <path d={GH} />
             </svg>
@@ -173,7 +173,7 @@ export function Dock() {
           aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
           className="outline-none"
         >
-          <Tile label={theme === 'dark' ? 'Light theme' : 'Dark theme'} c={theme === 'dark' ? 'oklch(0.75 0.14 80)' : 'oklch(0.5 0.15 275)'}>{svg(theme === 'dark' ? I.sun : I.moon)}</Tile>
+          <Tile label={theme === 'dark' ? 'Light theme' : 'Dark theme'} c="oklch(0.55 0 0)">{svg(theme === 'dark' ? I.sun : I.moon)}</Tile>
         </button>
       </div>
     </nav>
