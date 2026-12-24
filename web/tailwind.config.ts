@@ -1,23 +1,16 @@
 import type { Config } from 'tailwindcss'
 
+// Theme colours are CSS variables; <alpha-value> lets opacity modifiers like bg-route/10 work on them too.
+const tone = (name: string) => `color-mix(in srgb, var(--${name}) calc(<alpha-value> * 100%), transparent)`
+
 const config: Config = {
   content: ['./app/**/*.{ts,tsx}', './components/**/*.{ts,tsx}'],
   darkMode: ['selector', '[data-theme="dark"]'],
   theme: {
     extend: {
-      colors: {
-        void: 'var(--void)',
-        panel: 'var(--panel)',
-        'panel-2': 'var(--panel-2)',
-        line: 'var(--line)',
-        ink: 'var(--ink)',
-        'ink-dim': 'var(--ink-dim)',
-        route: 'var(--route)',
-        cache: 'var(--cache)',
-        alert: 'var(--alert)',
-        warn: 'var(--warn)',
-        ok: 'var(--ok)',
-      },
+      colors: Object.fromEntries(
+        ['void', 'panel', 'panel-2', 'line', 'ink', 'ink-body', 'ink-dim', 'route', 'cache', 'alert', 'warn', 'ok'].map((n) => [n, tone(n)]),
+      ),
       fontFamily: {
         display: ['var(--font-sans)', 'system-ui', 'sans-serif'],
         sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
