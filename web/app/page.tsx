@@ -131,9 +131,9 @@ const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-sta
 
 export default function Landing() {
   return (
-    <div className="space-y-28 sm:space-y-40">
+    <div>
       {/* hero */}
-      <section className="relative pt-12 sm:pt-20">
+      <section className="relative pb-24 pt-12 sm:pb-32 sm:pt-20">
         {/* the ribbon lives only here, full bleed behind the hero copy */}
         <DottedRibbon className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
         <div className="relative mx-auto max-w-3xl text-center">
@@ -174,6 +174,7 @@ export default function Landing() {
         </div>
       </section>
 
+      <div className="ruled">
       {/* who it is for */}
       <section>
         <Head title="Use it when" />
@@ -369,7 +370,7 @@ export default function Landing() {
         <InstallTabs />
       </section>
 
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-6 font-mono text-xs text-ink-dim">
+      <footer className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs text-ink-dim">
         <span>inferoute v0.4.0 · MIT</span>
         <span className="flex gap-5">
           <Link href="/docs" className="hover:text-ink">
@@ -383,6 +384,7 @@ export default function Landing() {
           </a>
         </span>
       </footer>
+      </div>
     </div>
   )
 }

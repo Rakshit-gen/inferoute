@@ -93,6 +93,43 @@ body {
   animation: flow 2.4s linear infinite;
 }
 
+/* Below the hero the page is ruled like Linear's: faint guide lines down
+   both sides of the content and a full-bleed rule between sections. */
+.ruled {
+  position: relative;
+}
+.ruled > * {
+  position: relative;
+  padding-block: 5.5rem;
+}
+@media (min-width: 640px) {
+  .ruled > * {
+    padding-block: 7.5rem;
+  }
+}
+.ruled > *::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 100vw;
+  height: 1px;
+  transform: translateX(-50%);
+  background: var(--line);
+}
+.ruled > footer {
+  padding-block: 2rem;
+}
+@media (min-width: 1024px) {
+  .ruled::after {
+    content: '';
+    position: absolute;
+    inset: 0 -2rem;
+    border-inline: 1px solid var(--line);
+    pointer-events: none;
+  }
+}
+
 /* Dither fill: a dot screen in ink. Used for bars that are not the answer. */
 .dither {
   background-image: radial-gradient(circle, var(--ink) 0.8px, transparent 1.1px);
