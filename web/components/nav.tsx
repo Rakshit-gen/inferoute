@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
+import { ThemeToggle } from '@/components/theme-toggle'
 import { SignedIn, SignedOut, SignInButton, SignUpButton, UserButton, useAuth } from '@clerk/nextjs'
 import { fetchMetricsText } from '@/lib/api'
 import { Logo } from '@/components/logo'
@@ -96,6 +97,7 @@ export function Nav() {
           <a href={GITHUB} target="_blank" rel="noreferrer" className="hidden hover:text-ink sm:inline">
             GitHub ↗
           </a>
+          <ThemeToggle />
           <SignedOut>
             <SignInButton mode="modal" forceRedirectUrl="/dashboard">
               <button className="key key-sm">Sign in</button>
