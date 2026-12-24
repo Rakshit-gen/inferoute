@@ -117,7 +117,7 @@ export function InstallLine() {
     >
       <span className="text-ink-dim">$</span>
       <span className="min-w-0 flex-1 truncate text-ink">{INSTALL_ONE}</span>
-      <span className="shrink-0 text-[11px] text-ink-dim transition-colors group-hover:text-ink">
+      <span className="shrink-0 text-[12px] text-ink-dim transition-colors group-hover:text-ink">
         {copied ? 'copied' : 'copy'}
       </span>
     </button>
@@ -342,7 +342,7 @@ export function RequestTrace({ heading }: { heading: React.ReactNode }) {
                     className={`border-l py-2 pl-4 transition-colors duration-300 ${on ? 'border-route' : 'border-line'}`}
                   >
                     <div className={`text-[15px] font-medium transition-colors ${on ? 'text-ink' : 'text-ink-dim'}`}>
-                      <span className="mono-num mr-3 text-[11px] text-ink-dim">{String(i + 1).padStart(2, '0')}</span>
+                      <span className="mono-num mr-3 text-[12px] text-ink-dim">{String(i + 1).padStart(2, '0')}</span>
                       {s.title}
                     </div>
                     <p
@@ -433,7 +433,7 @@ const pa = (c: number) => (c * 3 + 1) % 4
 function TurnGrid({ seen, pick }: { seen: boolean; pick: (c: number, t: number) => number }) {
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink-dim">
+      <div className="flex items-center gap-1.5 font-mono text-[11px] text-ink-dim">
         <span className="w-11 shrink-0" />
         {Array.from({ length: TURNS }, (_, t) => (
           <span key={t} className="flex-1 text-center">
@@ -443,14 +443,14 @@ function TurnGrid({ seen, pick }: { seen: boolean; pick: (c: number, t: number) 
       </div>
       {Array.from({ length: CONVS }, (_, c) => (
         <div key={c} className="flex items-center gap-1.5">
-          <span className="w-11 shrink-0 font-mono text-[11px] text-ink-dim">conv {c + 1}</span>
+          <span className="w-11 shrink-0 font-mono text-[12px] text-ink-dim">conv {c + 1}</span>
           {Array.from({ length: TURNS }, (_, t) => {
             const b = pick(c, t)
             const hit = t > 0 && pick(c, t - 1) === b
             return (
               <span
                 key={t}
-                className={`grid h-6 flex-1 place-items-center rounded-[3px] border font-mono text-[10px] transition-colors duration-500 ${
+                className={`grid h-6 flex-1 place-items-center rounded-[3px] border font-mono text-[11px] transition-colors duration-500 ${
                   seen && hit ? 'border-route bg-route text-void' : 'border-line text-ink-dim'
                 }`}
                 style={{ transitionDelay: `${(t * CONVS + c) * 18}ms` }}
@@ -485,7 +485,7 @@ export function AffinityGrids() {
           <TurnGrid seen={seen} pick={(c) => pa(c)} />
         </Panel>
       </div>
-      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-ink-dim">
+      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] text-ink-dim">
         <span className="inline-flex items-center gap-2">
           <span className="h-3 w-3 rounded-[2px] bg-route" /> turn went back to the backend that has its prefix cached
         </span>

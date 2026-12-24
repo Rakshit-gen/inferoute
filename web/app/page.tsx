@@ -204,7 +204,7 @@ export default function Landing() {
         <Panel title="gateway overhead" meta="64 connections · medians of 3 runs" flush>
           <table className="w-full font-mono text-[12.5px]">
             <thead>
-              <tr className="text-left text-[11px] text-ink-dim">
+              <tr className="text-left text-[12px] text-ink-dim">
                 <th className="px-4 py-3 font-normal sm:px-5" />
                 <th className="py-3 text-right font-normal">req/s</th>
                 <th className="py-3 text-right font-normal">p50 ms</th>
