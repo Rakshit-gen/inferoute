@@ -862,18 +862,3 @@ button:hover > .dock-item .dock-tip,
 [data-theme='dark'] .band-ink::after {
   background: #141417;
 }
-
-/* The accent band: the brand blue, full width, white type. Same in both themes. */
-.ruled > .band-blue::after,
-[data-theme='dark'] .ruled > .band-blue::after {
-  background: linear-gradient(180deg, #3a7df0, #2563e0);
-}
-.band-blue {
-  --ink: #ffffff;
-  --ink-dim: rgb(255 255 255 / 0.78);
-  --line: rgb(255 255 255 / 0.2);
-  color: #fff;
-}
-.ruled > .band-blue::before {
-  display: none;
-}

@@ -108,7 +108,7 @@ export default function Landing() {
         />
       </section>
 
-      <section className="band band-blue !py-0">
+      <section className="band !py-0">
         <dl className="grid grid-cols-2 lg:grid-cols-4">
           {stats.map(([n, l], i) => (
             <div key={n} className={`px-2 py-10 sm:px-6 sm:py-14 ${i % 2 ? 'border-l border-line' : ''} ${i > 1 ? 'border-t border-line lg:border-t-0' : ''} ${i === 2 ? 'lg:border-l' : ''}`}>
