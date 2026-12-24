@@ -50,8 +50,7 @@ body {
     @apply rounded border border-line bg-panel;
   }
   .eyebrow {
-    font-family: var(--font-mono), monospace;
-    @apply text-[12px] text-ink-dim;
+    @apply text-[13px] text-ink-dim;
   }
   .mono-num {
     font-family: var(--font-mono), monospace;
@@ -513,4 +512,20 @@ html {
 .step-line[data-on='true'] {
   background: color-mix(in srgb, var(--ink) 6%, transparent);
   color: var(--ink);
+}
+
+/* App panels: a first-line label becomes a header bar, like the homepage panels. */
+.panel.p-4 > .eyebrow:first-child,
+.panel.p-3 > .eyebrow:first-child {
+  margin: -1rem -1rem 1rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+}
+.panel.p-3 > .eyebrow:first-child {
+  margin: -0.75rem -0.75rem 0.75rem;
+  padding: 0.55rem 0.75rem;
+}
+.panel {
+  border-radius: 0.6rem;
 }
