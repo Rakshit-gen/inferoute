@@ -3,6 +3,7 @@
 import Lenis from 'lenis'
 import 'lenis/dist/lenis.css'
 import { useEffect, useRef, useState } from 'react'
+import { useTheme } from '@/lib/theme'
 
 /*
  * Scroll effects for the homepage. One requestAnimationFrame loop drives all of them: Lenis moves the
@@ -119,8 +120,12 @@ export function FailoverSequence() {
   const bar = useRef<HTMLDivElement>(null)
   const [step, setStep] = useState(0)
   const stepRef = useRef(0)
+  const theme = useTheme()
 
   useEffect(() => {
+    imgs.current = []
+    last.current = -1
+    const dir = theme === 'dark' ? 'failover-dark' : 'failover'
     const load = (i: number) => {
       if (imgs.current[i]) return
       const im = new Image()
@@ -128,7 +133,7 @@ export function FailoverSequence() {
       im.onload = () => {
         if (i === 0 || i === last.current) last.current = -1
       }
-      im.src = `/failover/${String(i).padStart(3, '0')}.webp`
+      im.src = `/${dir}/${String(i).padStart(3, '0')}.webp`
       imgs.current[i] = im
     }
     load(0)
@@ -143,7 +148,7 @@ export function FailoverSequence() {
     )
     if (sec.current) io.observe(sec.current)
     return () => io.disconnect()
-  }, [])
+  }, [theme])
 
   useFrame(() => {
     const c = cv.current
@@ -274,7 +279,15 @@ export function StrategyRail({ heading }: { heading: React.ReactNode }) {
                 width={800}
                 height={500}
                 loading="lazy"
-                className="-mx-2 mt-3 aspect-[8/5] w-[calc(100%+1rem)] max-w-none mix-blend-multiply"
+                className="-mx-2 mt-3 aspect-[8/5] w-[calc(100%+1rem)] max-w-none mix-blend-multiply dark:hidden"
+              />
+              <img
+                src={`/strategies/${s.k}-dark.webp`}
+                alt={s.alt}
+                width={800}
+                height={500}
+                loading="lazy"
+                className="-mx-2 mt-3 hidden aspect-[8/5] w-[calc(100%+1rem)] max-w-none dark:block"
               />
               <h3 className="mt-5 font-mono text-[17px] font-medium text-ink">{s.k}</h3>
               <p className="mt-2 text-sm leading-relaxed text-ink-dim">{s.v}</p>
