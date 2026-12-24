@@ -410,10 +410,10 @@ export function RequestTrace({ heading }: { heading: React.ReactNode }) {
               <div className="relative">
                 <div className="pointer-events-none absolute inset-y-0 left-[108px] right-0 grid grid-cols-4">
                   {[0, 1, 2, 3].map((i) => (
-                    <span key={i} className="border-l border-dashed border-line" />
+                    <span key={i} className="border-l border-line" />
                   ))}
                 </div>
-                <ul className="relative space-y-2.5">
+                <ul className="relative space-y-3">
                   {STEPS.map((s, i) => {
                     const f = clamp01(p * N - i)
                     const [a, b] = s.at
@@ -426,14 +426,20 @@ export function RequestTrace({ heading }: { heading: React.ReactNode }) {
                         >
                           {s.label}
                         </span>
-                        <span className="relative h-3 flex-1">
+                        <span className="relative h-2.5 flex-1">
                           <span
-                            className="absolute inset-y-0 rounded-[2px]"
+                            className="absolute inset-y-0 rounded-[2px] transition-colors duration-300"
                             style={{
                               left: `${a}%`,
                               width: `${Math.max(0.8, (b - a) * f)}%`,
-                              background: TONE[s.tone ?? 'none'],
-                              opacity: f > 0 ? (i === active ? 1 : 0.5) : 0,
+                              opacity: f > 0 ? 1 : 0,
+                              ...(i === active
+                                ? { background: TONE[s.tone ?? 'none'] }
+                                : {
+                                    backgroundImage: `radial-gradient(circle, ${TONE[s.tone ?? 'none']} 0.9px, transparent 1.2px)`,
+                                    backgroundSize: '3px 3px',
+                                    boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${TONE[s.tone ?? 'none']} 35%, transparent)`,
+                                  }),
                             }}
                           />
                           {s.tone === 'route' && f > 0.04 && (
