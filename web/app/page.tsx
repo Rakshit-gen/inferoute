@@ -101,9 +101,7 @@ export default function Landing() {
           <div className="mt-6 flex justify-center">
             <div className="relative w-full max-w-xl">
               <InstallLine />
-              <Note arrow="left" className="left-full top-1/2 ml-2 w-56 -translate-y-1/2">
-                no GPU? runs on a laptop too
-              </Note>
+              <p className="mt-3 text-[13px] text-ink-dim">No GPU? It runs on a laptop too, against mock servers.</p>
             </div>
           </div>
         </div>
