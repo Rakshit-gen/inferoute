@@ -88,6 +88,24 @@ function Mark({ children }: { children: React.ReactNode }) {
   )
 }
 
+// Wobbly pen underline.
+function Squiggle({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="relative inline-block whitespace-nowrap">
+      {children}
+      <svg viewBox="0 0 300 14" preserveAspectRatio="none" className="absolute -bottom-2 left-0 h-3 w-full" aria-hidden="true">
+        <path
+          d="M3 9 C 40 3, 70 12, 110 7 S 180 3, 220 8 S 280 10, 297 5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  )
+}
+
 const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
 
 export default function Landing() {
@@ -99,7 +117,7 @@ export default function Landing() {
         <DottedRibbon className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
         <div className="relative mx-auto max-w-3xl text-center">
           <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
-            <S>One</S> OpenAI endpoint for all your <span className="text-route">GPU servers</span>
+            <S>One</S> OpenAI endpoint for all your <Squiggle>GPU servers</Squiggle>
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
             inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
