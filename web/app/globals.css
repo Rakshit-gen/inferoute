@@ -106,7 +106,7 @@ body {
   animation: tab-in 0.25s ease-out both;
 }
 
-/* The lime headline phrase: a hairline that draws itself under the words. */
+/* The accent headline phrase: a hairline that draws itself under the words. */
 @keyframes underline-draw {
   from {
     transform: scaleX(0);

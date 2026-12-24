@@ -1,6 +1,6 @@
 /**
  * The inferoute mark: a track switch. One request enters at the left, reaches
- * the switch (the diamond), and is sent down the taken route (lime) instead of
+ * the switch (the diamond), and is sent down the taken route (accent colour) instead of
  * the diverging one (dim). That is the whole product in one glyph.
  */
 export function Logo({ className }: { className?: string }) {
