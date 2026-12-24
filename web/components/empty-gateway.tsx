@@ -11,7 +11,7 @@ export function EmptyGateway() {
       </p>
       <Link
         href="/connections"
-        className="mt-4 inline-block rounded bg-route px-3 py-2 font-display text-sm font-semibold text-void"
+        className="mt-4 key key-ink key-sm"
       >
         Add a connection
       </Link>

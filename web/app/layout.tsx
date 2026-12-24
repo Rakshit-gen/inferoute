@@ -27,7 +27,7 @@ const clerkAppearance = {
     borderRadius: '0.375rem',
   },
   elements: {
-    formButtonPrimary: 'text-void font-semibold',
+    formButtonPrimary: 'key key-ink key-sm justify-center',
     socialButtonsBlockButton: 'text-ink',
     socialButtonsBlockButtonText: 'text-ink',
     card: 'border border-line',

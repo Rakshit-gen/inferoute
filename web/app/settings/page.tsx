@@ -38,7 +38,7 @@ export default function SettingsPage() {
                   connections.forEach((c) => remove.mutate(c.id))
                 }
               }}
-              className="rounded border border-alert/40 px-3 py-1.5 text-xs text-alert hover:bg-alert/10 disabled:opacity-40"
+              className="key key-xs key-danger"
             >
               Remove all
             </button>

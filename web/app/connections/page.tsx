@@ -72,7 +72,7 @@ export default function ConnectionsPage() {
         <button
           type="submit"
           disabled={add.isPending || !url.trim()}
-          className="rounded bg-route px-3 py-2 font-display text-sm font-semibold text-void disabled:opacity-40"
+          className="key key-ink key-sm"
         >
           {add.isPending ? 'adding…' : 'Add connection'}
         </button>
@@ -141,7 +141,7 @@ function ConnectionRow({
         <button
           onClick={runTest}
           disabled={test.isPending}
-          className="rounded border border-line px-2.5 py-1 text-xs text-ink-dim hover:text-ink"
+          className="key key-xs"
         >
           {test.isPending ? 'testing…' : 'Test'}
         </button>
@@ -149,21 +149,21 @@ function ConnectionRow({
           <button
             onClick={() => setActive.mutate(conn.id)}
             disabled={setActive.isPending}
-            className="rounded border border-line px-2.5 py-1 text-xs text-ink-dim hover:text-ink"
+            className="key key-xs"
           >
             Set active
           </button>
         )}
         <button
           onClick={() => setEditing((v) => !v)}
-          className="rounded border border-line px-2.5 py-1 text-xs text-ink-dim hover:text-ink"
+          className="key key-xs"
         >
           {editing ? 'Cancel' : 'Edit'}
         </button>
         <button
           onClick={() => remove.mutate(conn.id)}
           disabled={remove.isPending}
-          className="rounded border border-alert/40 px-2.5 py-1 text-xs text-alert hover:bg-alert/10"
+          className="key key-xs key-danger"
         >
           Remove
         </button>
@@ -192,7 +192,7 @@ function ConnectionRow({
             <button
               onClick={save}
               disabled={update.isPending}
-              className="rounded bg-route px-3 py-1.5 font-display text-xs font-semibold text-void disabled:opacity-40"
+              className="key key-ink key-xs"
             >
               Save
             </button>
@@ -200,7 +200,7 @@ function ConnectionRow({
               <button
                 onClick={() => update.mutate({ id: conn.id, apiKey: null })}
                 disabled={update.isPending}
-                className="rounded border border-line px-3 py-1.5 text-xs text-ink-dim hover:text-ink"
+                className="key key-xs"
               >
                 Clear key
               </button>

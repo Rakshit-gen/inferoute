@@ -98,10 +98,10 @@ export function Nav() {
           </a>
           <SignedOut>
             <SignInButton mode="modal" forceRedirectUrl="/dashboard">
-              <button className="rounded px-2 py-1 text-sm text-ink-dim hover:text-ink sm:px-2.5">Sign in</button>
+              <button className="key key-sm">Sign in</button>
             </SignInButton>
             <SignUpButton mode="modal" forceRedirectUrl="/dashboard">
-              <button className="rounded bg-route px-3 py-1.5 font-display text-sm font-semibold text-void">
+              <button className="key key-ink key-sm">
                 Sign up
               </button>
             </SignUpButton>

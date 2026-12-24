@@ -151,7 +151,7 @@ export default function Playground() {
           <button
             onClick={run}
             disabled={pending || !effectiveModel || !prompt.trim()}
-            className="w-full rounded bg-route px-3 py-2 font-display text-sm font-semibold text-void transition-opacity disabled:opacity-40"
+            className="key key-ink key-sm w-full justify-center"
           >
             {pending ? 'dispatching…' : 'Send'}
           </button>
