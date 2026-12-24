@@ -1,48 +1,16 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Streamgraph } from '@/components/vendor/arc/streamgraph/streamgraph'
-import { FAILOVER_RUN } from '@/lib/failover-run'
 
 // Colour rules for the whole page: black is the path inferoute chose, violet is
 // the cache, red is a refused attempt. Everything else stays graphite.
 
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
-const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
 
 /**
  * Progress 0..1 of a tall section scrolling past a sticky child. Below lg, or
  * with reduced motion, the section is not sticky and reads as finished (1).
  */
-function useScrollProgress<T extends HTMLElement>() {
-  const ref = useRef<T>(null)
-  const [p, setP] = useState(1)
-  useEffect(() => {
-    const el = ref.current
-    if (!el || reduced()) return
-    const wide = window.matchMedia('(min-width: 1024px)')
-    let raf = 0
-    const read = () => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => {
-        if (!wide.matches) return setP(1)
-        const r = el.getBoundingClientRect()
-        setP(clamp01(-r.top / Math.max(1, r.height - innerHeight)))
-      })
-    }
-    read()
-    addEventListener('scroll', read, { passive: true })
-    addEventListener('resize', read)
-    return () => {
-      cancelAnimationFrame(raf)
-      removeEventListener('scroll', read)
-      removeEventListener('resize', read)
-    }
-  }, [])
-  return [ref, p] as const
-}
-
-/** True once the element has been on screen. */
 function useSeen<T extends HTMLElement>() {
   const ref = useRef<T>(null)
   const [seen, setSeen] = useState(false)
@@ -294,174 +262,6 @@ export function GatewayDiagram() {
   )
 }
 
-/* ---------------------------------------------------- one request, traced */
-
-type Tone = 'route' | 'alert' | 'cache'
-
-const STEPS: { label: string; title: string; body: string; at: [number, number]; tone?: Tone }[] = [
-  {
-    label: 'parse body',
-    title: 'Read the model',
-    body: 'The model field picks the pool, after model_aliases, so gpt-4o-mini can mean llama3. A body that repeats a field gets a 400 instead of slipping past an allowlist.',
-    at: [0, 3],
-  },
-  {
-    label: 'key + limits',
-    title: 'Check the key',
-    body: "Token bucket per key, a model allowlist, and a token budget that reserves max_tokens up front so a burst of parallel calls can't run far past it.",
-    at: [3, 7],
-  },
-  {
-    label: 'admission',
-    title: 'Wait your turn, fairly',
-    body: 'Past max_concurrent_requests, requests queue instead of failing. Higher priority keys go first, and callers at the same priority take turns.',
-    at: [7, 14],
-  },
-  {
-    label: 'cache lookup',
-    title: 'Look in the cache',
-    body: 'An exact-match lookup in NuclaDB, scoped per caller. Prompts are never stored. This one is a miss.',
-    at: [14, 18],
-    tone: 'cache',
-  },
-  {
-    label: 'pick backend',
-    title: 'Pick the cheapest backend',
-    body: 'least_latency keeps a peak-EWMA of each backend’s time to first byte, multiplies by what is already queued there, and takes the cheaper of two random picks.',
-    at: [18, 21],
-  },
-  {
-    label: 'vllm-a',
-    title: 'Refused. Try the next one.',
-    body: 'A refused connection, a 429 or a 503 means the request never started, so another backend is safe. Retries are capped at about 20% of traffic.',
-    at: [21, 27],
-    tone: 'alert',
-  },
-  {
-    label: 'vllm-b',
-    title: 'Stream it straight through',
-    body: 'Chunks are flushed as they arrive, never buffered. Once a backend might have the request, it keeps it: no second generation, no double bill.',
-    at: [27, 96],
-    tone: 'route',
-  },
-  {
-    label: 'settle',
-    title: 'Settle the bill',
-    body: 'The reserved budget settles to the usage the backend reported. Each attempt was its own OpenTelemetry span, with a traceparent sent to the backend.',
-    at: [96, 100],
-  },
-]
-
-const TONE: Record<Tone | 'none', string> = {
-  route: 'var(--route)',
-  alert: 'var(--alert)',
-  cache: 'var(--cache)',
-  none: 'var(--ink-dim)',
-}
-
-export function RequestTrace({ heading }: { heading: React.ReactNode }) {
-  const [ref, p] = useScrollProgress<HTMLDivElement>()
-  const N = STEPS.length
-  const active = Math.min(N - 1, Math.floor(p * N * 0.999))
-  return (
-    <div ref={ref} className="relative lg:h-[200vh]">
-      <div className="lg:sticky lg:top-0 lg:flex lg:h-screen lg:items-center">
-        <div className="grid w-full gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:gap-14">
-          <div>
-            {heading}
-            <ol className="mt-8">
-              {STEPS.map((s, i) => {
-                const on = i === active
-                return (
-                  <li
-                    key={s.label}
-                    className={`border-l py-2 pl-4 transition-colors duration-300 ${on ? 'border-route' : 'border-line'}`}
-                  >
-                    <div className={`text-[15px] font-medium transition-colors ${on ? 'text-ink' : 'text-ink-dim'}`}>
-                      <span className="mono-num mr-3 text-[12px] text-ink-dim">{String(i + 1).padStart(2, '0')}</span>
-                      {s.title}
-                    </div>
-                    <p
-                      className={`grid text-sm leading-relaxed text-ink-dim transition-all duration-500 ${
-                        on ? 'mt-1.5 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
-                      } max-lg:mt-1.5 max-lg:grid-rows-[1fr] max-lg:opacity-100`}
-                    >
-                      <span className="overflow-hidden">{s.body}</span>
-                    </p>
-                  </li>
-                )
-              })}
-            </ol>
-          </div>
-
-          <div className="self-center">
-            <Panel
-              title="POST /v1/chat/completions"
-              meta="model llama3"
-              footer={
-                <>
-                  <span>
-                    answered by <span className={active >= 6 ? 'text-route' : ''}>{active >= 6 ? 'vllm-b' : '·'}</span>
-                  </span>
-                  <span>{active >= 6 ? '2 attempts, 1 generation' : active === 5 ? 'retrying' : 'in the gateway'}</span>
-                </>
-              }
-            >
-              <div className="relative">
-                <div className="pointer-events-none absolute inset-y-0 left-[108px] right-0 grid grid-cols-4">
-                  {[0, 1, 2, 3].map((i) => (
-                    <span key={i} className="border-l border-line" />
-                  ))}
-                </div>
-                <ul className="relative space-y-3">
-                  {STEPS.map((s, i) => {
-                    const f = clamp01(p * N - i)
-                    const [a, b] = s.at
-                    return (
-                      <li key={s.label} className="flex items-center gap-3">
-                        <span
-                          className={`w-[96px] shrink-0 truncate font-mono text-xs transition-colors ${
-                            i === active ? 'text-ink' : f > 0 ? 'text-ink-dim' : 'text-ink-dim/40'
-                          }`}
-                        >
-                          {s.label}
-                        </span>
-                        <span className="relative h-2.5 flex-1">
-                          <span
-                            className="absolute inset-y-0 rounded-[2px] transition-colors duration-300"
-                            style={{
-                              left: `${a}%`,
-                              width: `${Math.max(0.8, (b - a) * f)}%`,
-                              opacity: f > 0 ? 1 : 0,
-                              ...(i === active
-                                ? { background: TONE[s.tone ?? 'none'] }
-                                : {
-                                    backgroundImage: `radial-gradient(circle, ${TONE[s.tone ?? 'none']} 0.9px, transparent 1.2px)`,
-                                    backgroundSize: '3px 3px',
-                                    boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${TONE[s.tone ?? 'none']} 35%, transparent)`,
-                                  }),
-                            }}
-                          />
-                          {s.tone === 'route' && f > 0.04 && (
-                            <span
-                              className="stream-ticks absolute inset-y-0 rounded-[2px]"
-                              style={{ left: `${a}%`, width: `${(b - a) * f}%` }}
-                            />
-                          )}
-                        </span>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-            </Panel>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 /* ------------------------------------------------------- prefix affinity */
 
 const CONVS = 6
@@ -534,101 +334,6 @@ export function AffinityGrids() {
         <span>letters are backends a to d</span>
       </p>
     </div>
-  )
-}
-
-/* ------------------------------------------------------- one slow backend */
-
-const SLOW = [
-  { name: 'round_robin', p99: 925, share: 25.0 },
-  { name: 'least_pending', p99: 322, share: 8.0 },
-  { name: 'least_latency', p99: 161, share: 6.1 },
-]
-
-export function SlowBackendChart() {
-  const [ref, seen] = useSeen<HTMLDivElement>()
-  return (
-    <div ref={ref}>
-      <Panel
-        title="p99 latency with one slow backend"
-        meta="traffic it still got"
-        footer={<span>p99 in ms · 4 backends at 40 ms, 1 at 160 ms, 48 connections, medians of 5 runs</span>}
-      >
-        <div className="grid grid-cols-[104px_1fr_48px] items-center gap-x-4 gap-y-4 sm:grid-cols-[120px_1fr_56px]">
-          <span className="font-mono text-[11px] text-ink-dim">policy</span>
-          <span className="relative h-4 font-mono text-[11px] text-ink-dim">
-            {[0, 250, 500, 750, 1000].map((t) => (
-              <span key={t} className="absolute -translate-x-1/2" style={{ left: `${t / 10}%` }}>
-                {t}
-              </span>
-            ))}
-          </span>
-          <span className="text-right font-mono text-[11px] text-ink-dim">share</span>
-          {SLOW.map((s, i) => {
-            const best = s.name === 'least_latency'
-            const delay = i * 140
-            const w = s.p99 / 10
-            return (
-              <div key={s.name} className="contents">
-                <span className={`font-mono text-xs ${best ? 'text-ink' : 'text-ink-dim'}`}>{s.name}</span>
-                <span className="relative h-6 bg-[linear-gradient(to_right,var(--line)_1px,transparent_1px)] bg-[length:25%_100%]">
-                  <span
-                    className={`absolute inset-y-1 left-0 rounded-[2px] transition-[width] duration-[1100ms] ease-out ${
-                      best ? 'bg-route' : 'dither shadow-[inset_0_0_0_1px_var(--line)]'
-                    }`}
-                    style={{ width: seen ? `${w}%` : '0%', transitionDelay: `${delay}ms` }}
-                  />
-                  <span
-                    className={`mono-num absolute inset-y-0 flex items-center pl-2 text-xs transition-opacity duration-500 ${best ? 'text-ink' : 'text-ink-dim'}`}
-                    style={{ left: `${w}%`, opacity: seen ? 1 : 0, transitionDelay: `${delay + 900}ms` }}
-                  >
-                    {s.p99} ms
-                  </span>
-                </span>
-                <span className={`mono-num text-right text-xs ${best ? 'text-route' : 'text-ink-dim'}`}>
-                  {s.share.toFixed(1)}%
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      </Panel>
-    </div>
-  )
-}
-
-/* -------------------------------------------------- a server goes down */
-
-const RUN_SERIES = [
-  { key: 'vllm-a', label: 'vllm-a' },
-  { key: 'vllm-b', label: 'vllm-b' },
-  { key: 'vllm-c', label: 'vllm-c (slow)' },
-]
-
-/** Measured requests per second per backend while one of them is killed and restarted. */
-export function FailoverStream() {
-  return (
-    <Panel
-      title="requests per second, by backend"
-      meta="measured, 35 s"
-      footer={
-        <>
-          <span>vllm-b killed at 12 s, restarted at 24 s, back in rotation at 26 s</span>
-          <span>3 mock backends · least_latency · 12 clients</span>
-        </>
-      }
-    >
-      <div className="arc-theme">
-        <Streamgraph
-          data={FAILOVER_RUN}
-          series={RUN_SERIES}
-          label="Requests per second by backend during a failover"
-          unit="req/s"
-          height={240}
-          categoryLabel="Time"
-        />
-      </div>
-    </Panel>
   )
 }
 
@@ -800,19 +505,8 @@ const BENCH: { id: string; title: string; meta: string; max: number; rows: Sketc
     note: 'still tens of thousands a second, far more than any GPU behind it',
     foot: 'near-zero-latency mock backend · medians of 3 runs',
   },
-  {
-    id: 'aff',
-    title: 'p99, multi-turn chats',
-    meta: 'less is better',
-    max: 120,
-    rows: [
-      { label: 'round_robin', value: 115, text: '115 ms' },
-      { label: 'least_pending', value: 109, text: '109 ms' },
-      { label: 'prefix_affinity', value: 52.2, text: '52.2 ms', us: true },
-    ],
-    note: 'sending turns back to the warm cache halves the tail',
-    foot: '400 six-turn chats · 4 mock engines with prefix caching · medians of 5',
-  },
+
+
   {
     id: 'slow',
     title: 'throughput with one slow backend',
@@ -825,8 +519,7 @@ const BENCH: { id: string; title: string; meta: string; max: number; rows: Sketc
     ],
     note: 'round robin keeps feeding the slow one and everything waits',
     foot: '24 connections · 3 backends at 40 ms, 1 at 160 ms · medians of 5',
-  },
-  {
+  },  {
     id: 'cache',
     title: 'same prompt, asked twice',
     meta: 'less is better',

@@ -1,26 +1,17 @@
 import Link from 'next/link'
 import { DottedRibbon } from '@/components/dotted-ribbon'
 import { ScrollProgress } from '@/components/scroll-progress'
+import { FailoverSequence, ScrollLoop, StrategyRail, WordReveal } from '@/components/scroll-fx'
 import {
   AffinityGrids,
   BenchmarkSketches,
-  FailoverStream,
   GatewayDiagram,
   InstallLine,
   InstallTabs,
   Panel,
-  RequestTrace,
-  SlowBackendChart,
 } from '@/components/landing'
 
 const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
-
-const needs = [
-  { k: 'You run more than one GPU server', v: 'Your apps call one endpoint. inferoute spreads the work across every server running the model.' },
-  { k: 'A server goes down', v: 'Requests move to a healthy one before your users see an error, and never run twice.' },
-  { k: 'Long chats get slow', v: 'Each conversation goes back to the server that already has it cached, so follow-up turns start faster.' },
-  { k: 'Several teams share one cluster', v: 'Give each team a key with its own rate limit, token budget and allowed models.' },
-]
 
 // What the gateway does with each upstream outcome. From internal/proxy and the 0.4.0 changelog.
 const outcomes = [
@@ -108,6 +99,7 @@ export default function Landing() {
   return (
     <div>
       <ScrollProgress />
+      <ScrollLoop />
       {/* hero */}
       <section className="relative pb-24 pt-12 sm:pb-32 sm:pt-20">
         {/* the ribbon lives only here, full bleed behind the hero copy */}
@@ -149,17 +141,11 @@ export default function Landing() {
       </section>
 
       <div className="ruled">
-      {/* who it is for */}
       <section>
-        <Head title="Use it when" />
-        <dl className="mt-10 grid gap-x-14 sm:grid-cols-2">
-          {needs.map((n) => (
-            <div key={n.k} className="border-t border-line py-5">
-              <dt className="font-medium text-ink">{n.k}</dt>
-              <dd className="mt-1.5 text-sm leading-relaxed text-ink-dim">{n.v}</dd>
-            </div>
-          ))}
-        </dl>
+        <WordReveal
+          className="max-w-4xl font-display text-[1.65rem] font-medium leading-[1.3] tracking-[-0.02em] text-ink sm:text-[2.5rem]"
+          text="Every model you host ends up behind its own address. inferoute puts one address in front of all of them. It sends each request to the server that will answer fastest, sends the next turn of a chat back to the server that already has it cached, and only retries a request that never started, so nothing is generated twice."
+        />
       </section>
 
       {/* drop-in */}
@@ -187,10 +173,12 @@ export default function Landing() {
         </div>
       </section>
 
-      <RequestTrace
+      <StrategyRail
         heading={
-          <Head title="What happens to one request">
-            <p>A chat request for llama3, from the moment it arrives to the last streamed word.</p>
+          <Head title={<>Five ways to <S>pick</S> a server</>}>
+            <p>
+              Set one with load_balancing in the config. Each picks among the healthy servers for the model you asked for.
+            </p>
           </Head>
         }
       />
@@ -206,30 +194,14 @@ export default function Landing() {
         <AffinityGrids />
       </section>
 
-      <section className={split}>
-        <Head title="A slow server quietly gets less work">
-          <p>
-            A server sharing its GPU with another job doesn’t fail a health check. It just gets slow. inferoute tracks how
-            long each one takes to start answering and sends less traffic to the slow one.
-          </p>
-        </Head>
-        <SlowBackendChart />
-      </section>
-
       <section>
         <Head title={<>When a server <S>dies</S>, the others pick up its work</>}>
           <p>
-            A real run: one of three servers was killed partway through and started again later. Its share moved to the
-            other two within a second, and it was back in rotation two seconds after it came up. Hover the chart to read
-            each second.
+            A real run, replayed as you scroll. Each frame follows the requests per second the gateway measured while one
+            of three servers was killed and started again.
           </p>
         </Head>
-        <div className="dotgrid relative mt-16">
-          <Note arrow="down" className="-top-12 left-[30%]">
-            vllm-b killed here
-          </Note>
-          <FailoverStream />
-        </div>
+        <FailoverSequence />
       </section>
 
       <section className={split}>
