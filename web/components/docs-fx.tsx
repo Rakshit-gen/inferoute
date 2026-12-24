@@ -106,3 +106,77 @@ export function Lifecycle({ steps }: { steps: { title: string; body: string; exi
     </ol>
   )
 }
+
+/*
+ * A token bucket you can watch: an example with burst 5, refilling 2 tokens a second. Requests arrive
+ * at random, sometimes in a burst; each takes a token, and one that finds the bucket empty gets 429.
+ */
+export function TokenBucket() {
+  const BURST = 5
+  const ref = useRef<HTMLDivElement>(null)
+  const [tokens, setTokens] = useState(BURST)
+  const [log, setLog] = useState<{ id: number; ok: boolean }[]>([])
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    let tk = BURST,
+      id = 0,
+      refill = 0,
+      arrive = 0,
+      timer = 0
+    const push = (ok: boolean) => setLog((l) => [...l.slice(-13), { id: id++, ok }])
+    const step = () => {
+      // 100 ms ticks: +1 token every 500 ms, arrivals vary between quiet and bursty
+      refill += 1
+      if (refill >= 5 && tk < BURST) (tk++, (refill = 0))
+      arrive -= 1
+      if (arrive <= 0) {
+        const n = Math.random() < 0.18 ? 4 + Math.floor(Math.random() * 3) : 1
+        for (let k = 0; k < n; k++) {
+          if (tk > 0) (tk--, push(true))
+          else push(false)
+        }
+        arrive = 3 + Math.floor(Math.random() * 6)
+      }
+      setTokens(tk)
+    }
+    const io = new IntersectionObserver(([e]) => {
+      clearInterval(timer)
+      if (e.isIntersecting) timer = window.setInterval(step, 100)
+    })
+    if (ref.current) io.observe(ref.current)
+    return () => (io.disconnect(), clearInterval(timer))
+  }, [])
+  return (
+    <div ref={ref} className="panel mt-5 overflow-hidden">
+      <div className="flex items-center justify-between border-b border-line px-4 py-2.5 text-[13px]">
+        <span className="text-ink">one caller&apos;s bucket</span>
+        <span className="text-ink-dim">example: burst 5, 2 per second</span>
+      </div>
+      <div className="grid gap-6 p-5 sm:grid-cols-[auto_1fr] sm:items-center">
+        <div>
+          <div className="flex gap-1.5" aria-label={`${tokens} of ${BURST} tokens`}>
+            {Array.from({ length: BURST }, (_, i) => (
+              <span
+                key={i}
+                className={`h-8 w-5 rounded-[3px] border transition-colors duration-200 ${i < tokens ? 'border-ink bg-ink' : 'border-line bg-transparent'}`}
+              />
+            ))}
+          </div>
+          <div className="mt-2 text-[12px] text-ink-dim">
+            {tokens} of {BURST} tokens
+          </div>
+        </div>
+        <div className="flex min-h-[2rem] flex-wrap items-center gap-1.5" aria-hidden>
+          {log.map((r) => (
+            <span
+              key={r.id}
+              className={`rounded border px-1.5 py-px font-mono text-[11px] ${r.ok ? 'border-line text-ink' : 'border-alert/50 text-alert'}`}
+            >
+              {r.ok ? '200' : '429'}
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

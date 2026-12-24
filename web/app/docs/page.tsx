@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { DocsToc, Lifecycle } from '@/components/docs-fx'
+import { DocsToc, Lifecycle, TokenBucket } from '@/components/docs-fx'
 
 const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
 
@@ -510,6 +510,7 @@ inferouted -config config.example.json`}</Pre>
         short spike, then is held to the steady rate. A caller with an empty bucket gets HTTP 429 and
         should retry after a moment.
       </P>
+      <TokenBucket />
       <P>
         The bucket is keyed on the caller&apos;s API key, taken from the{' '}
         <Code>Authorization: Bearer</Code> header. Requests with no key share a bucket keyed on the
