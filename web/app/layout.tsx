@@ -17,12 +17,12 @@ export const metadata: Metadata = {
 // Dispatch palette, so Clerk's modals/pages match the app.
 const clerkAppearance = {
   variables: {
-    colorBackground: '#141a18',
-    colorPrimary: '#c6f24e',
-    colorText: '#e8edea',
-    colorTextSecondary: '#8a9691',
-    colorInputBackground: '#1c2320',
-    colorInputText: '#e8edea',
+    colorBackground: '#ffffff',
+    colorPrimary: '#0a0a0a',
+    colorText: '#0a0a0a',
+    colorTextSecondary: '#5a5a55',
+    colorInputBackground: '#f3f3f0',
+    colorInputText: '#0a0a0a',
     borderRadius: '0.375rem',
   },
   elements: {
