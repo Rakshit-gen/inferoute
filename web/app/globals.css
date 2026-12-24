@@ -425,3 +425,92 @@ html {
 [data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
   background: #5c5c63 padding-box;
 }
+
+/* Ready for production drawings: one 4 s loop each, running only while the row is on screen. */
+.ops-art * {
+  animation-duration: 4s;
+  animation-iteration-count: infinite;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  animation-play-state: paused;
+}
+.on .ops-art * {
+  animation-play-state: running;
+}
+.ops-draw {
+  stroke-dasharray: 1;
+  animation-name: ops-draw;
+}
+@keyframes ops-draw {
+  0% { stroke-dashoffset: 1; }
+  45%, 90% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+.ops-grow {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation-name: ops-grow;
+}
+@keyframes ops-grow {
+  0% { transform: scaleX(0); }
+  25%, 88% { transform: scaleX(1); opacity: 1; }
+  100% { transform: scaleX(1); opacity: 0; }
+}
+.ops-drain {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation-name: ops-drain;
+}
+@keyframes ops-drain {
+  0%, 10% { transform: scaleX(1); opacity: 1; }
+  40%, 92% { transform: scaleX(0); opacity: 1; }
+  100% { transform: scaleX(1); opacity: 0; }
+}
+.ops-late,
+.ops-blink {
+  animation-name: ops-late;
+}
+@keyframes ops-late {
+  0%, 55% { opacity: 0; }
+  62%, 92% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.ops-refuse {
+  animation-name: ops-refuse;
+}
+@keyframes ops-refuse {
+  0%, 15% { opacity: 0; transform: translateX(6px); }
+  30%, 45% { opacity: 1; transform: none; }
+  50% { transform: translateX(-2px); }
+  55% { transform: translateX(2px); }
+  60% { transform: none; opacity: 1; }
+  80%, 100% { opacity: 0; }
+}
+.ops-drainbox {
+  animation-name: ops-drainbox;
+}
+@keyframes ops-drainbox {
+  0%, 20% { opacity: 1; }
+  40%, 80% { opacity: 0.3; }
+  100% { opacity: 1; }
+}
+.ops-dot {
+  fill: var(--ok);
+  animation-name: ops-dot;
+}
+@keyframes ops-dot {
+  0%, 20% { fill: var(--ok); }
+  30%, 80% { fill: var(--warn); }
+  100% { fill: var(--ok); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ops-art * { animation: none !important; }
+}
+
+/* Install: the line to run next is lit, stepping through the commands in order. */
+.step-line {
+  transition: background-color 0.3s, color 0.3s;
+}
+.step-line[data-on='true'] {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}

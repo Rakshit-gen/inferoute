@@ -10,6 +10,7 @@ import {
   InstallTabs,
   Panel,
 } from '@/components/landing'
+import { OpsList } from '@/components/ops-list'
 
 const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
 
@@ -262,14 +263,7 @@ export default function Landing() {
 
       <section>
         <Head title="Ready for production" />
-        <dl className="mt-10 grid gap-x-14 sm:grid-cols-2">
-          {ops.map((o) => (
-            <div key={o.k} className="flex gap-5 border-t border-line py-4">
-              <dt className="w-20 shrink-0 font-mono text-[13px] text-ink">{o.k}</dt>
-              <dd className="text-sm leading-relaxed text-ink-dim">{o.v}</dd>
-            </div>
-          ))}
-        </dl>
+        <OpsList ops={ops} />
       </section>
 
       <section id="install" className={`${split} scroll-mt-20`}>
