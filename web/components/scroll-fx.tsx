@@ -236,16 +236,21 @@ export function StrategyRail({ heading }: { heading: React.ReactNode }) {
 
   useFrame(() => {
     if (!track.current) return
+    // Phones swipe the cards natively instead of pinning the section.
+    if (innerWidth < 640) {
+      track.current.style.transform = ''
+      return
+    }
     // Hold still for the first and last tenth so the first and last card each get a moment.
     const p = smooth((pinProgress(sec.current) - 0.08) / 0.84)
     track.current.style.transform = `translate3d(${-p * dist.current}px,0,0)`
   })
 
   return (
-    <section ref={sec} className="relative h-[260vh]">
-      <div className="sticky top-0 ml-[calc(50%-50vw)] flex h-screen w-screen flex-col justify-center overflow-hidden">
+    <section ref={sec} className="relative py-14 sm:h-[260vh] sm:py-0">
+      <div className="ml-[calc(50%-50vw)] flex w-screen flex-col justify-center overflow-hidden sm:sticky sm:top-0 sm:h-screen">
         <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">{heading}</div>
-        <div ref={track} className="mt-10 flex w-max gap-4 px-[max(1rem,calc(50vw-36rem+1.5rem))] will-change-transform sm:gap-5">
+        <div ref={track} className="mt-8 flex w-full snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 [scrollbar-width:none] sm:mt-10 sm:w-max sm:snap-none sm:gap-5 sm:overflow-visible sm:px-[max(1rem,calc(50vw-36rem+1.5rem))] sm:pb-0 sm:will-change-transform">
           {RAIL.map((s, i) => (
             <article
               key={s.k}
