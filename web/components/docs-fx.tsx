@@ -32,12 +32,12 @@ export function DocsToc({ toc }: { toc: [string, string][] }) {
         {toc.map(([id, label], i) => (
           <li key={id} className="relative">
             {i === at && (
-              <span className="absolute -left-px top-0 w-px bg-ink transition-[height] duration-150" style={{ height: `${Math.max(12, frac * 100)}%` }} />
+              <span className="absolute -left-px top-0 w-px bg-route transition-[height] duration-150" style={{ height: `${Math.max(12, frac * 100)}%` }} />
             )}
             <a
               href={`#${id}`}
               aria-current={i === at ? 'location' : undefined}
-              className={`block py-1.5 pl-4 text-[13px] leading-snug transition-colors ${i === at ? 'text-ink' : 'text-ink-dim hover:text-ink'}`}
+              className={`block py-1.5 pl-4 text-[13px] leading-snug transition-colors ${i === at ? 'font-medium text-route' : 'text-ink-dim hover:text-ink'}`}
             >
               {label}
             </a>
@@ -75,14 +75,14 @@ export function Lifecycle({ steps }: { steps: { title: string; body: string; exi
   return (
     <ol ref={ref} className="relative mt-6">
       <span aria-hidden className="absolute bottom-3 left-[11px] top-3 w-px bg-line" />
-      <span aria-hidden className="absolute left-[11px] top-3 w-px origin-top bg-ink" style={{ height: `calc((100% - 1.5rem) * ${fill})` }} />
+      <span aria-hidden className="absolute left-[11px] top-3 w-px origin-top bg-route" style={{ height: `calc((100% - 1.5rem) * ${fill})` }} />
       {steps.map((s, i) => {
         const lit = i <= at
         return (
           <li key={s.title} data-step className="relative flex gap-5 pb-7 last:pb-0">
             <span
               className={`relative z-10 mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full border font-mono text-[11px] transition-colors duration-300 ${
-                i === at ? 'border-ink bg-ink text-void' : lit ? 'border-ink bg-void text-ink' : 'border-line bg-void text-ink-dim'
+                i === at ? 'border-route bg-route text-void' : lit ? 'border-ink bg-void text-ink' : 'border-line bg-void text-ink-dim'
               }`}
             >
               {i + 1}

@@ -4,6 +4,7 @@ import { IBM_Plex_Sans, Fragment_Mono, Ms_Madi, Gochi_Hand } from 'next/font/goo
 import './globals.css'
 import { Providers } from './providers'
 import { Nav } from '@/components/nav'
+import { Dock } from '@/components/dock'
 import { THEME_INIT } from '@/lib/theme'
 
 const sans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-sans' })
@@ -48,7 +49,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ClerkProvider appearance={clerkAppearance}>
           <Providers>
             <Nav />
-            <main className="relative z-10 mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6">{children}</main>
+            <main className="relative z-10 mx-auto max-w-6xl px-4 pb-28 pt-6 sm:px-6">{children}</main>
+            <Dock />
           </Providers>
         </ClerkProvider>
       </body>
