@@ -13,7 +13,9 @@ const hand = Gochi_Hand({ subsets: ['latin'], weight: '400', variable: '--font-h
 
 export const metadata: Metadata = {
   title: 'inferoute',
-  description: 'Live view of the inferoute inference gateway: backends, traffic, cache, routing.',
+  description: 'Open source gateway for self-hosted models. One OpenAI endpoint in front of all your GPU servers.',
+  openGraph: { type: 'website', siteName: 'inferoute' },
+  twitter: { card: 'summary_large_image' },
 }
 
 // Clerk reads the same theme tokens, so its dialogs follow light and dark.
