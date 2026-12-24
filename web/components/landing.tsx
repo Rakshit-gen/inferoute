@@ -124,7 +124,7 @@ function elbow(x1: number, y1: number, xm: number, y2: number, x2: number) {
   return `M ${x1} ${y1} H ${xm - sx * r} Q ${xm} ${y1} ${xm} ${y1 + sy * r} V ${y2 - sy * r} Q ${xm} ${y2} ${xm + sx * r} ${y2} H ${x2}`
 }
 
-const MONO = { fontFamily: 'var(--font-mono), monospace' }
+const MONO = { fontFamily: 'var(--font-sans), sans-serif' }
 const SANS = { fontFamily: 'var(--font-sans), sans-serif' }
 
 /**
@@ -144,7 +144,7 @@ export function GatewayDiagram() {
   const BOX = { w: 200, h: 48 }
   return (
     <div className="rounded-md border border-line bg-panel">
-      <div className="flex h-10 items-center justify-between border-b border-line px-4 font-mono text-[12px] text-ink-dim">
+      <div className="flex h-10 items-center justify-between border-b border-line px-4 text-[13px] text-ink-dim">
         <span className="text-ink">your apps → one endpoint → your servers</span>
         <span className="hidden sm:inline">OpenAI API in, OpenAI API out</span>
       </div>
@@ -231,7 +231,7 @@ export function GatewayDiagram() {
       </svg>
 
       {/* narrow layout: the same three groups, stacked */}
-      <div className="space-y-3 p-4 font-mono text-xs md:hidden">
+      <div className="space-y-3 p-4 text-[13px] md:hidden">
         <div className="grid grid-cols-3 gap-1.5">
           {CLIENTS.map((c) => (
             <span key={c.name} className="truncate rounded border border-line px-2 py-1.5 text-center text-ink">
