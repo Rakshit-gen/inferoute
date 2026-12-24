@@ -503,7 +503,7 @@ const BENCH: { id: string; title: string; meta: string; max: number; rows: Sketc
       { label: '+ redis limit', value: 35000, text: '~35k' },
     ],
     note: 'still tens of thousands a second, far more than any GPU behind it',
-    foot: 'near-zero-latency mock backend · medians of 3 runs',
+    foot: 'near-zero-latency mock backend, medians of 3 runs',
   },
 
 
@@ -518,7 +518,7 @@ const BENCH: { id: string; title: string; meta: string; max: number; rows: Sketc
       { label: 'least_latency', value: 519, text: '519/s', us: true },
     ],
     note: 'round robin keeps feeding the slow one and everything waits',
-    foot: '24 connections · 3 backends at 40 ms, 1 at 160 ms · medians of 5',
+    foot: '24 connections, 3 backends at 40 ms, 1 at 160 ms, medians of 5',
   },  {
     id: 'cache',
     title: 'same prompt, asked twice',
@@ -529,7 +529,7 @@ const BENCH: { id: string; title: string; meta: string; max: number; rows: Sketc
       { label: 'cache hit', value: 0.8, text: '0.80 ms', us: true },
     ],
     note: 'a hit never reaches the GPU',
-    foot: 'measured on 0.1.0 · backend delayed 700 ms · 20 trials',
+    foot: 'measured on 0.1.0, backend delayed 700 ms, 20 trials',
   },
 ]
 
