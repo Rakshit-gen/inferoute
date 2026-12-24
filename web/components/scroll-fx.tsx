@@ -254,9 +254,9 @@ export function StrategyRail({ heading }: { heading: React.ReactNode }) {
           {RAIL.map((s, i) => (
             <article
               key={s.k}
-              className="flex w-[82vw] shrink-0 flex-col rounded-xl border border-line bg-panel p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:w-[25rem]"
+              className="flex w-[84vw] shrink-0 snap-start flex-col rounded-xl border border-line bg-panel p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:w-[25rem]"
             >
-              <div className="flex items-center justify-between font-mono text-[11px] text-ink-dim">
+              <div className="flex items-center justify-between text-[12px] text-ink-dim">
                 <span>
                   {String(i + 1).padStart(2, '0')} / {String(RAIL.length).padStart(2, '0')}
                 </span>
