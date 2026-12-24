@@ -52,8 +52,8 @@ void main() {
   vec2 p = (gl_FragCoord.xy - 0.5 * res) / res.y * 2.2;
   float t = time;
   // quieter under the headline: an ellipse in the middle third
-  float m = smoothstep(0.12, 0.62, length((uv - vec2(0.5, 0.56)) * vec2(1.0, 1.5)));
-  float k = amount * (0.22 + 0.78 * m);
+  float m = smoothstep(0.2, 0.85, length((uv - vec2(0.5, 0.56)) * vec2(0.9, 1.4)));
+  float k = amount * (0.04 + 0.96 * m);
 
   vec2 w = vec2(fbm(vec3(p * 0.35, t * 0.03)), fbm(vec3(p * 0.35 + 4.1, t * 0.03)));
   float h = fbm(vec3(p * 0.45 + 0.9 * w, t * 0.04));
@@ -108,7 +108,7 @@ export function HeroShader({ className = '' }: { className?: string }) {
     g.uniform3fv(U('paper'), hexToRgb(css.getPropertyValue('--void') || (dark ? '#0b0b0c' : '#fafaf8')))
     g.uniform3fv(U('ink'), hexToRgb(css.getPropertyValue('--ink') || (dark ? '#f4f4f0' : '#0a0a0a')))
     // how much ink the lines may use
-    g.uniform1f(U('amount'), dark ? 0.34 : 0.26)
+    g.uniform1f(U('amount'), dark ? 0.2 : 0.15)
     const uRes = U('res'),
       uTime = U('time')
 
@@ -138,7 +138,7 @@ export function HeroShader({ className = '' }: { className?: string }) {
       visible = true
     const loop = (now: number) => {
       if (!t0) t0 = now
-      frame(start + (now - t0) / 1000)
+      frame(start + (now - t0) / 2000)
       raf = requestAnimationFrame(loop)
     }
     const run = () => {
