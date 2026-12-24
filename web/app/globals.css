@@ -93,6 +93,25 @@ body {
   animation: flow 2.4s linear infinite;
 }
 
+/* Dither fill: a dot screen in ink. Used for bars that are not the answer. */
+.dither {
+  background-image: radial-gradient(circle, var(--ink) 0.8px, transparent 1.1px);
+  background-size: 3px 3px;
+}
+.dither-soft {
+  background-image: radial-gradient(circle, var(--ink-dim) 0.7px, transparent 1px);
+  background-size: 3px 3px;
+  opacity: 0.7;
+}
+@keyframes dither-drift {
+  to {
+    background-position: 12px 0;
+  }
+}
+.dither-move {
+  animation: dither-drift 0.9s linear infinite;
+}
+
 /* Install tabs: new code slides in from the right. */
 @keyframes tab-in {
   from {
@@ -135,6 +154,7 @@ body {
   .dispatch-pip,
   .flow,
   .stream-ticks,
+  .dither-move,
   .tab-in,
   .underline-draw::after {
     animation: none !important;
