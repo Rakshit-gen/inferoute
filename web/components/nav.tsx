@@ -58,7 +58,7 @@ export function Nav() {
   }, [pathname])
 
   return (
-    <header className="relative z-20 border-b border-line bg-panel/60 backdrop-blur">
+    <header className="relative z-20 border-b border-line bg-void">
       <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3 sm:gap-6">
         <Link href="/" className="flex shrink-0 items-center gap-2 font-display text-lg font-bold tracking-tight text-ink">
           <Logo className="h-6 w-6" />
