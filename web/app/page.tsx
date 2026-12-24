@@ -1,3 +1,4 @@
+import { Arrow } from '@/components/arrow'
 import Link from 'next/link'
 import { HeroShader } from '@/components/hero-shader'
 import { ScrollProgress } from '@/components/scroll-progress'
@@ -84,11 +85,9 @@ export default function Landing() {
             a healthy server, retries the ones that fail, and keeps long chats fast.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
-            <a href="#install" className="key key-ink group h-11 gap-2 pl-5 pr-4">
+            <a href="#install" className="key key-ink h-11 gap-2 pl-5 pr-4">
               Get started
-              <span aria-hidden className="transition-transform duration-200 group-hover:translate-x-0.5">
-                →
-              </span>
+              <Arrow />
             </a>
             <a href={GITHUB} target="_blank" rel="noreferrer" className="key h-11 gap-2 px-5">
               <svg aria-hidden viewBox="0 0 16 16" className="h-4 w-4" fill="currentColor">

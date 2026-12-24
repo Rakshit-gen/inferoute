@@ -1,5 +1,6 @@
 'use client'
 
+import { Arrow } from '@/components/arrow'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
@@ -103,8 +104,9 @@ export function Nav() {
               <button className="key key-sm">Sign in</button>
             </SignInButton>
             <SignUpButton mode="modal" forceRedirectUrl="/dashboard">
-              <button className="key key-ink key-sm">
+              <button className="key key-ink key-sm pr-2.5">
                 Sign up
+                <Arrow size={13} />
               </button>
             </SignUpButton>
           </SignedOut>

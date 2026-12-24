@@ -1,3 +1,4 @@
+import { Arrow } from '@/components/arrow'
 import Link from 'next/link'
 
 /** Shown on data pages when the tenant has no active gateway connection. */
@@ -14,6 +15,7 @@ export function EmptyGateway() {
         className="mt-4 key key-ink key-sm"
       >
         Add a connection
+        <Arrow size={13} />
       </Link>
     </div>
   )
