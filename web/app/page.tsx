@@ -58,9 +58,8 @@ function Note({ children, arrow, className = '' }: { children: React.ReactNode; 
   )
   return (
     <div className={`pointer-events-none absolute hidden select-none items-center gap-1 font-hand text-[21px] leading-tight text-ink-dim lg:flex ${className}`}>
-      {arrow === 'left' && svg}
-      <span className={arrow === 'left' ? '-rotate-3' : 'rotate-2'}>{children}</span>
-      {arrow !== 'left' && svg}
+      <span className="rotate-2">{children}</span>
+      {svg}
     </div>
   )
 }
@@ -249,7 +248,7 @@ export default function Landing() {
         <InstallTabs />
       </section>
 
-      <footer className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs text-ink-dim">
+      <footer className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-ink-dim">
         <span>inferoute v0.4.0, MIT</span>
         <span className="flex gap-5">
           <Link href="/docs" className="hover:text-ink">
