@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { DocsToc } from '@/components/docs-fx'
 
 const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
 
@@ -291,6 +292,8 @@ const headers: [string, React.ReactNode][] = [
 
 export default function Docs() {
   return (
+    <div className="grid gap-12 lg:grid-cols-[13rem_minmax(0,1fr)] xl:gap-16">
+      <DocsToc toc={toc} />
     <article className="max-w-3xl">
       <p className="eyebrow">reference</p>
       <h1 className="mt-3 font-display text-3xl font-bold tracking-tight">Documentation</h1>
@@ -303,7 +306,7 @@ export default function Docs() {
         .
       </P>
 
-      <nav className="panel mt-6 p-4">
+      <nav className="panel mt-6 p-4 lg:hidden">
         <div className="eyebrow mb-2">on this page</div>
         <ol className="grid gap-1 text-sm sm:grid-cols-2">
           {toc.map(([id, label], i) => (
@@ -825,5 +828,6 @@ inferouted -config config.example.json`}</Pre>
         </a>
       </footer>
     </article>
+    </div>
   )
 }
