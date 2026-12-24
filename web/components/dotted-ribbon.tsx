@@ -4,11 +4,11 @@ import { useEffect, useRef } from 'react'
 
 const THREADS = 22
 const STEP = 9 // px between dots along a thread
-const BACK = [15, 84, 74] // teal, far side of the twist
-const FRONT = [198, 242, 78] // lime, near side
+const BACK = [196, 196, 190] // light grey, far side of the twist
+const FRONT = [38, 38, 36] // near black, near side
 
 /**
- * Ambient background: a ribbon of dotted threads twisting through the dark.
+ * Ambient background: a ribbon of dotted threads twisting across the page.
  * Each thread sits at an offset across the ribbon; the ribbon rotates along
  * its length, so dots on the near side grow and brighten, far side fades.
  * Canvas 2D, one rAF loop, still frame under prefers-reduced-motion.
@@ -49,7 +49,7 @@ export function DottedRibbon() {
       const narrow = w < 768
       for (let x = -STEP; x < w + STEP; x += STEP) {
         const e = Math.min(1, Math.abs(x / w - 0.5) / 0.32)
-        const fade = narrow ? 0.3 : 0.12 + 0.88 * e * e * (3 - 2 * e)
+        const fade = narrow ? 0.22 : 0.1 + 0.9 * e * e * (3 - 2 * e)
         const cy = h * 0.42 + Math.sin(x * 0.0035 + t * 0.35) * h * 0.14 + Math.sin(x * 0.009 - t * 0.22) * h * 0.04
         const twist = x * 0.005 + t * 0.6
         const c = Math.cos(twist)
@@ -59,9 +59,9 @@ export function DottedRibbon() {
           const z = (v * s + 1) / 2 // 0 far .. 1 near
           const y = cy + v * c * half
           const k = z * z
-          g.fillStyle = `rgba(${BACK[0] + (FRONT[0] - BACK[0]) * k | 0},${BACK[1] + (FRONT[1] - BACK[1]) * k | 0},${BACK[2] + (FRONT[2] - BACK[2]) * k | 0},${(0.18 + 0.6 * z) * fade})`
+          g.fillStyle = `rgba(${BACK[0] + (FRONT[0] - BACK[0]) * k | 0},${BACK[1] + (FRONT[1] - BACK[1]) * k | 0},${BACK[2] + (FRONT[2] - BACK[2]) * k | 0},${(0.28 + 0.72 * z) * fade})`
           g.beginPath()
-          g.arc(x, y, 0.6 + 1.5 * z, 0, Math.PI * 2)
+          g.arc(x, y, 0.7 + 1.7 * z, 0, Math.PI * 2)
           g.fill()
         }
       }
