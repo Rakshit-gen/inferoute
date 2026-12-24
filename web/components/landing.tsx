@@ -552,24 +552,31 @@ export function SlowBackendChart() {
       <Panel
         title="p99 latency with one slow backend"
         meta="traffic it still got"
-        footer={<span>4 backends at 40 ms, 1 at 160 ms, 48 connections, medians of 5 runs</span>}
+        footer={<span>p99 in ms · 4 backends at 40 ms, 1 at 160 ms, 48 connections, medians of 5 runs</span>}
       >
         <div className="grid grid-cols-[104px_1fr_48px] items-center gap-x-4 gap-y-4 sm:grid-cols-[120px_1fr_56px]">
+          <span className="font-mono text-[11px] text-ink-dim">policy</span>
+          <span className="relative h-4 font-mono text-[11px] text-ink-dim">
+            {[0, 250, 500, 750, 1000].map((t) => (
+              <span key={t} className="absolute -translate-x-1/2" style={{ left: `${t / 10}%` }}>
+                {t}
+              </span>
+            ))}
+          </span>
+          <span className="text-right font-mono text-[11px] text-ink-dim">share</span>
           {SLOW.map((s, i) => {
             const best = s.name === 'least_latency'
             const delay = i * 140
-            const w = (s.p99 / 925) * 78
+            const w = s.p99 / 10
             return (
               <div key={s.name} className="contents">
                 <span className={`font-mono text-xs ${best ? 'text-ink' : 'text-ink-dim'}`}>{s.name}</span>
-                <span className="relative h-6">
+                <span className="relative h-6 bg-[linear-gradient(to_right,var(--line)_1px,transparent_1px)] bg-[length:25%_100%]">
                   <span
-                    className="absolute inset-y-0 left-0 rounded-[2px] transition-[width] duration-[1100ms] ease-out"
-                    style={{
-                      width: seen ? `${w}%` : '0%',
-                      transitionDelay: `${delay}ms`,
-                      background: best ? 'var(--route)' : 'var(--line)',
-                    }}
+                    className={`absolute inset-y-1 left-0 rounded-[2px] transition-[width] duration-[1100ms] ease-out ${
+                      best ? 'bg-route' : 'dither shadow-[inset_0_0_0_1px_var(--line)]'
+                    }`}
+                    style={{ width: seen ? `${w}%` : '0%', transitionDelay: `${delay}ms` }}
                   />
                   <span
                     className={`mono-num absolute inset-y-0 flex items-center pl-2 text-xs transition-opacity duration-500 ${best ? 'text-ink' : 'text-ink-dim'}`}
