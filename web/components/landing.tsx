@@ -3,9 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Streamgraph } from '@/components/vendor/arc/streamgraph/streamgraph'
 import { FAILOVER_RUN } from '@/lib/failover-run'
-import { Logo } from '@/components/logo'
 
-// Colour rules for the whole page: lime is the path inferoute chose, violet is
+// Colour rules for the whole page: black is the path inferoute chose, violet is
 // the cache, red is a refused attempt. Everything else stays graphite.
 
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -128,14 +127,37 @@ export function InstallLine() {
 
 /* -------------------------------------------------------- hero diagram */
 
-const CLIENTS = ['OpenAI SDK', 'LangChain', 'curl']
+const CLIENTS = [
+  { name: 'OpenAI SDK', sub: 'Python, Node' },
+  { name: 'LangChain', sub: 'ChatOpenAI' },
+  { name: 'curl', sub: 'any HTTP client' },
+]
 const SERVERS = [
   { name: 'vllm-a', engine: 'vLLM', model: 'llama3:70b' },
   { name: 'vllm-b', engine: 'vLLM', model: 'llama3:70b' },
   { name: 'sglang-a', engine: 'SGLang', model: 'qwen2.5' },
   { name: 'ollama', engine: 'Ollama', model: 'nomic-embed' },
 ]
-const DOES = ['route', 'retry', 'limit', 'cache', 'trace']
+const DOES = [
+  ['route', 'to a healthy, fast server'],
+  ['retry', 'only if it never started'],
+  ['limit', 'rate and budget per key'],
+  ['cache', 'exact match, per caller'],
+  ['trace', 'one span per attempt'],
+]
+
+// Elbow connector with rounded corners: across to xm, down or up to y2, across to x2.
+function elbow(x1: number, y1: number, xm: number, y2: number, x2: number) {
+  const dy = y2 - y1
+  if (Math.abs(dy) < 1) return `M ${x1} ${y1} H ${x2}`
+  const r = Math.min(10, Math.abs(dy) / 2)
+  const sy = Math.sign(dy)
+  const sx = Math.sign(x2 - x1)
+  return `M ${x1} ${y1} H ${xm - sx * r} Q ${xm} ${y1} ${xm} ${y1 + sy * r} V ${y2 - sy * r} Q ${xm} ${y2} ${xm + sx * r} ${y2} H ${x2}`
+}
+
+const MONO = { fontFamily: 'var(--font-mono), monospace' }
+const SANS = { fontFamily: 'var(--font-sans), sans-serif' }
 
 /**
  * What inferoute is, in one picture: your apps on the left, one endpoint in the
@@ -159,99 +181,111 @@ export function GatewayDiagram() {
         <span className="hidden sm:inline">OpenAI API in, OpenAI API out</span>
       </div>
 
-      {/* wide layout */}
-      <div className="relative hidden h-[300px] md:block">
-        <svg className="absolute inset-0 h-full w-full" viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden>
-          {cy.map((y, i) => (
-            <path
-              key={`c${i}`}
-              d={`M 230 ${y * 3} C 320 ${y * 3}, 330 150, 410 150`}
-              fill="none"
-              stroke="var(--line)"
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {sy.map((y, i) => (
-            <g key={`s${i}`}>
-              <path
-                d={`M 590 150 C 670 150, 680 ${y * 3}, 770 ${y * 3}`}
-                fill="none"
-                stroke="var(--line)"
-                strokeWidth="1.5"
-                vectorEffect="non-scaling-stroke"
-              />
-              <path
-                className="flow"
-                d={`M 590 150 C 670 150, 680 ${y * 3}, 770 ${y * 3}`}
-                fill="none"
-                stroke="var(--route)"
-                strokeWidth="1.5"
-                strokeOpacity="0.7"
-                vectorEffect="non-scaling-stroke"
-                style={{ animationDelay: `${i * -0.7}s` }}
-              />
+      <svg viewBox={`0 0 ${W} ${H}`} className="hidden h-auto w-full md:block" role="img" aria-label="Apps send requests to inferoute, which forwards them to your GPU servers">
+        <defs>
+          <marker id="gw-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L8 4 L0 8 Z" fill="var(--ink-dim)" />
+          </marker>
+        </defs>
+
+        {/* column labels */}
+        <g style={MONO} fontSize="12" fill="var(--ink-dim)">
+          <text x="40" y="40">your apps</text>
+          <text x={GX + GW / 2} y="40" textAnchor="middle">gateway</text>
+          <text x="760" y="40">your servers</text>
+        </g>
+
+        {/* apps into the gateway */}
+        {cy.map((y, i) => (
+          <g key={`c${i}`}>
+            <path d={elbow(40 + BOX.w, y, 310, MID, GX)} fill="none" stroke="var(--line)" strokeWidth="1.5" markerEnd={i === 1 ? 'url(#gw-arrow)' : undefined} />
+            <path className="flow" d={elbow(40 + BOX.w, y, 310, MID, GX - 8)} fill="none" stroke="var(--ink-dim)" strokeWidth="4" style={{ animationDelay: `${i * -0.8}s` }} />
+          </g>
+        ))}
+
+        {/* gateway out to servers */}
+        {sy.map((y, i) => (
+          <g key={`s${i}`}>
+            <path d={elbow(GX + GW, MID, 690, y, 760)} fill="none" stroke="var(--line)" strokeWidth="1.5" markerEnd="url(#gw-arrow)" />
+            <path className="flow" d={elbow(GX + GW, MID, 690, y, 750)} fill="none" stroke="var(--ink)" strokeWidth="4" style={{ animationDelay: `${i * -0.55}s` }} />
+          </g>
+        ))}
+
+        {/* apps */}
+        {CLIENTS.map((c, i) => (
+          <g key={c.name} transform={`translate(40 ${cy[i] - BOX.h / 2})`}>
+            <rect width={BOX.w} height={BOX.h} rx="6" fill="var(--panel)" stroke="var(--line)" />
+            <text x="14" y="21" fontSize="13" fill="var(--ink)" style={MONO}>{c.name}</text>
+            <text x="14" y="37" fontSize="11" fill="var(--ink-dim)" style={MONO}>{c.sub}</text>
+          </g>
+        ))}
+
+        {/* dithered halo behind the gateway, densest at its centre */}
+        <defs>
+          <pattern id="gw-dots" width="4" height="4" patternUnits="userSpaceOnUse">
+            <circle cx="2" cy="2" r="0.9" fill="var(--ink)" />
+          </pattern>
+          <radialGradient id="gw-fade">
+            <stop offset="0" stopColor="#fff" stopOpacity="0.35" />
+            <stop offset="1" stopColor="#fff" stopOpacity="0" />
+          </radialGradient>
+          <mask id="gw-mask">
+            <ellipse cx={GX + GW / 2} cy={GY + GH / 2} rx={GW * 0.95} ry={GH * 0.72} fill="url(#gw-fade)" />
+          </mask>
+        </defs>
+        <rect x={GX - GW / 2} y={GY - 40} width={GW * 2} height={GH + 80} fill="url(#gw-dots)" mask="url(#gw-mask)" />
+
+        {/* the gateway */}
+        <g transform={`translate(${GX} ${GY})`}>
+          <rect x="-5" y="-5" width={GW + 10} height={GH + 10} rx="11" fill="none" stroke="var(--line)" strokeDasharray="3 4" />
+          <rect width={GW} height={GH} rx="8" fill="var(--panel)" stroke="var(--ink)" strokeWidth="1.25" />
+          <text x="16" y="28" fontSize="15" fontWeight="600" fill="var(--ink)" style={SANS}>inferoute</text>
+          <text x={GW - 16} y="28" fontSize="11" fill="var(--ink-dim)" textAnchor="end" style={MONO}>:8081/v1</text>
+          <line x1="0" x2={GW} y1="44" y2="44" stroke="var(--line)" />
+          {DOES.map(([k, v], i) => (
+            <g key={k} transform={`translate(16 ${44 + 14 + i * 38})`}>
+              <text y="12" fontSize="12" fill="var(--ink)" style={MONO}>{k}</text>
+              <text y="27" fontSize="11" fill="var(--ink-dim)" style={SANS}>{v}</text>
             </g>
           ))}
-        </svg>
+        </g>
 
-        {CLIENTS.map((c, i) => (
-          <span
-            key={c}
-            className="absolute left-[4%] w-[19%] -translate-y-1/2 rounded border border-line bg-void px-3 py-2 font-mono text-xs text-ink-dim"
-            style={{ top: `${cy[i]}%` }}
-          >
-            {c}
-          </span>
-        ))}
-
-        <div className="absolute left-[41%] top-1/2 w-[18%] -translate-y-1/2 rounded-md border border-route/60 bg-void p-3 text-center shadow-[0_0_0_4px_rgba(198,242,78,0.06)]">
-          <Logo className="mx-auto h-6 w-6 text-ink" />
-          <div className="mt-1.5 font-display text-sm font-semibold text-ink">inferoute</div>
-          <div className="mt-0.5 font-mono text-[10px] text-ink-dim">:8081/v1</div>
-          <div className="mt-2.5 flex flex-wrap justify-center gap-1">
-            {DOES.map((d) => (
-              <span key={d} className="rounded-[3px] border border-line px-1.5 py-0.5 font-mono text-[10px] text-ink-dim">
-                {d}
-              </span>
-            ))}
-          </div>
-        </div>
-
+        {/* servers */}
         {SERVERS.map((s, i) => (
-          <span
-            key={s.name}
-            className="absolute left-[77%] w-[19%] -translate-y-1/2 rounded border border-line bg-void px-3 py-1.5 font-mono"
-            style={{ top: `${sy[i]}%` }}
-          >
-            <span className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-ink">{s.name}</span>
-              <span className="text-[10px] text-ink-dim">{s.engine}</span>
-            </span>
-            <span className="block truncate text-[10px] text-ink-dim">{s.model}</span>
-          </span>
+          <g key={s.name} transform={`translate(760 ${sy[i] - BOX.h / 2})`}>
+            <rect width={BOX.w} height={BOX.h} rx="6" fill="var(--panel)" stroke="var(--line)" />
+            <circle cx="16" cy="17" r="3.5" fill="var(--ok)" />
+            <text x="28" y="21" fontSize="13" fill="var(--ink)" style={MONO}>{s.name}</text>
+            <text x={BOX.w - 14} y="21" fontSize="11" fill="var(--ink-dim)" textAnchor="end" style={MONO}>{s.engine}</text>
+            <text x="28" y="37" fontSize="11" fill="var(--ink-dim)" style={MONO}>{s.model}</text>
+          </g>
         ))}
-      </div>
+      </svg>
 
       {/* narrow layout: the same three groups, stacked */}
       <div className="space-y-3 p-4 font-mono text-xs md:hidden">
-        <div className="flex flex-wrap gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           {CLIENTS.map((c) => (
-            <span key={c} className="rounded border border-line bg-void px-2 py-1 text-ink-dim">
-              {c}
+            <span key={c.name} className="truncate rounded border border-line px-2 py-1.5 text-center text-ink">
+              {c.name}
             </span>
           ))}
         </div>
-        <div className="text-center text-ink-dim">↓</div>
-        <div className="rounded-md border border-route/60 bg-void p-3 text-center">
-          <span className="font-display text-sm font-semibold text-ink">inferoute</span>
-          <span className="ml-2 text-[10px] text-ink-dim">{DOES.join(' · ')}</span>
+        <div className="mx-auto h-4 w-px bg-line" />
+        <div className="rounded-md border border-ink p-3">
+          <div className="flex items-baseline justify-between">
+            <span className="font-display text-sm font-semibold text-ink">inferoute</span>
+            <span className="text-[11px] text-ink-dim">:8081/v1</span>
+          </div>
+          <div className="mt-2 text-[11px] text-ink-dim">{DOES.map(([k]) => k).join(' · ')}</div>
         </div>
-        <div className="text-center text-ink-dim">↓</div>
+        <div className="mx-auto h-4 w-px bg-line" />
         <div className="grid grid-cols-2 gap-1.5">
           {SERVERS.map((s) => (
-            <span key={s.name} className="rounded border border-line bg-void px-2 py-1.5">
-              <span className="text-ink">{s.name}</span> <span className="text-[10px] text-ink-dim">{s.engine}</span>
+            <span key={s.name} className="flex items-center gap-2 rounded border border-line px-2 py-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-ok" />
+              <span className="text-ink">{s.name}</span>
+              <span className="ml-auto text-[11px] text-ink-dim">{s.engine}</span>
             </span>
           ))}
         </div>

@@ -15,6 +15,7 @@ const config: Config = {
         cache: 'var(--cache)',
         alert: 'var(--alert)',
         warn: 'var(--warn)',
+        ok: 'var(--ok)',
       },
       fontFamily: {
         display: ['var(--font-sans)', 'system-ui', 'sans-serif'],

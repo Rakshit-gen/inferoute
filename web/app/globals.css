@@ -84,12 +84,13 @@ body {
 /* Gateway diagram: a slow dash shows which way requests travel. */
 @keyframes flow {
   to {
-    stroke-dashoffset: -40;
+    stroke-dashoffset: -80;
   }
 }
 .flow {
-  stroke-dasharray: 6 34;
-  animation: flow 2.1s linear infinite;
+  stroke-dasharray: 0 80;
+  stroke-linecap: round;
+  animation: flow 2.4s linear infinite;
 }
 
 /* Install tabs: new code slides in from the right. */
