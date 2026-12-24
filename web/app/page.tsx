@@ -33,9 +33,9 @@ const ops = [
   { k: '-check', v: 'Validates a config file before you deploy it.' },
 ]
 
-function Head({ title, children }: { title: React.ReactNode; children?: React.ReactNode }) {
+function Head({ title, center, children }: { title: React.ReactNode; center?: boolean; children?: React.ReactNode }) {
   return (
-    <div className="max-w-xl">
+    <div className={center ? 'mx-auto max-w-2xl text-center' : 'max-w-xl'}>
       <h2 className="font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.02em] text-ink-dim sm:text-[2.4rem]">{title}</h2>
       {children && <div className="mt-4 space-y-3 leading-relaxed text-ink-dim">{children}</div>}
     </div>
@@ -150,7 +150,7 @@ export default function Landing() {
 
       <StrategyRail
         heading={
-          <Head title={<><S>Five ways</S> to pick a server</>}>
+          <Head center title={<><S>Five ways</S> to pick a server</>}>
             <p>
               Set one with load_balancing in the config. Each picks among the healthy servers for the model you asked for.
             </p>
@@ -170,7 +170,7 @@ export default function Landing() {
       </section>
 
       <section>
-        <Head title={<>When a server dies, <S>the others pick up its work</S></>}>
+        <Head center title={<>When a server dies, <S>the others pick up its work</S></>}>
           <p>
             A real run, replayed as you scroll. Each frame follows the requests per second the gateway measured while one
             of three servers was killed and started again.
@@ -225,7 +225,7 @@ export default function Landing() {
       </section>
 
       <section className="band band-ink">
-        <Head title={<><S>The numbers</S></>}>
+        <Head center title={<><S>The numbers</S></>}>
           <p>
             Every figure here comes from cmd/loadtest on one dev machine, with the load generator, mock backends and
             gateway sharing the same cores. Compare one bar with another, not with your own hardware.
@@ -236,12 +236,14 @@ export default function Landing() {
         </div>
       </section>
 
-      <section>
-        <Head title={<><S>Ready</S> for production</>} />
-        <OpsList ops={ops} />
+      <section className="band">
+        <Head center title={<><S>Ready</S> for production</>} />
+        <div className="mt-10 rounded-2xl border border-line bg-panel p-6 shadow-[0_1px_2px_rgb(0_0_0/0.04)] sm:p-10">
+          <OpsList ops={ops} />
+        </div>
       </section>
 
-      <section id="install" className={`${split} band scroll-mt-20`}>
+      <section id="install" className={`${split} scroll-mt-20`}>
         <Head title={<S>Install</S>}>
           <p>One Go binary you run next to your servers, set up with one JSON file. MIT licensed, not a hosted service.</p>
           <p>
@@ -253,6 +255,25 @@ export default function Landing() {
           </p>
         </Head>
         <InstallTabs />
+      </section>
+
+      <section>
+        <div className="band-ink cta-card flex flex-col items-start justify-between gap-6 rounded-2xl px-7 py-9 sm:flex-row sm:items-center sm:px-12 sm:py-12">
+          <h2 className="font-display text-[1.6rem] font-semibold leading-[1.1] tracking-[-0.02em] text-ink-dim sm:text-[2.2rem]">
+            <S>One endpoint</S> in front of
+            <br />
+            every GPU server you run
+          </h2>
+          <div className="flex shrink-0 flex-wrap gap-3">
+            <a href="#install" className="key key-ink h-11 gap-2 pl-5 pr-4">
+              Get started
+              <Arrow />
+            </a>
+            <Link href="/docs" className="key h-11 px-5">
+              Read the docs
+            </Link>
+          </div>
+        </div>
       </section>
 
       <footer className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-ink-dim">
