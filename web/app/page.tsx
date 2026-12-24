@@ -79,6 +79,15 @@ function S({ children }: { children: React.ReactNode }) {
   return <span className="font-script text-[1.32em] font-normal leading-[0.8] tracking-normal">{children}</span>
 }
 
+// Highlighter pass over a phrase.
+function Mark({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="bg-[linear-gradient(transparent_55%,#fde58a_55%,#fde58a_92%,transparent_92%)] px-0.5 text-ink">
+      {children}
+    </span>
+  )
+}
+
 const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
 
 export default function Landing() {
@@ -94,7 +103,7 @@ export default function Landing() {
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
             inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
-            a healthy server, retries the ones that fail, and keeps long chats fast.
+            a healthy server, <Mark>retries the ones that fail</Mark>, and keeps long chats fast.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <a
