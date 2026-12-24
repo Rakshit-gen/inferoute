@@ -295,23 +295,22 @@ export default function Docs() {
     <div className="grid gap-12 lg:grid-cols-[13rem_minmax(0,1fr)] xl:gap-16">
       <DocsToc toc={toc} />
     <article className="max-w-3xl">
-      <p className="eyebrow">reference</p>
-      <h1 className="mt-3 font-display text-3xl font-bold tracking-tight">Documentation</h1>
+      <h1 className="font-display text-3xl font-bold tracking-tight">Documentation</h1>
       <P>
-        This page explains what inferoute does, the ideas behind it, and every knob it exposes. No
-        prior context needed. The source and issue tracker live on{' '}
-        <a href={GITHUB} className="text-route hover:underline">
+        What inferoute does, how a request moves through it, and every setting in the config file. The
+        source and issues are on{' '}
+        <a href={GITHUB} className="text-ink underline decoration-line underline-offset-4 hover:decoration-ink">
           GitHub
         </a>
         .
       </P>
 
       <nav className="panel mt-6 p-4 lg:hidden">
-        <div className="eyebrow mb-2">on this page</div>
+        <div className="eyebrow mb-2">On this page</div>
         <ol className="grid gap-1 text-sm sm:grid-cols-2">
           {toc.map(([id, label], i) => (
             <li key={id}>
-              <a href={`#${id}`} className="text-ink-dim hover:text-route">
+              <a href={`#${id}`} className="text-ink-dim hover:text-ink">
                 <span className="mono-num mr-2 text-xs">{String(i + 1).padStart(2, '0')}</span>
                 {label}
               </a>
@@ -346,8 +345,8 @@ export default function Docs() {
           three URLs.
         </li>
         <li>
-          <span className="text-ink">Staying up when one dies.</span> A GPU node falls over at 3am and
-          requests should quietly move to the survivors, not start failing.
+          <span className="text-ink">Staying up when one dies.</span> A GPU node goes down and
+          requests should move to the ones still up, not start failing.
         </li>
         <li>
           <span className="text-ink">Fair use.</span> One noisy script should not be able to starve
