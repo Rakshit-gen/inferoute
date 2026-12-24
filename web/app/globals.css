@@ -51,7 +51,7 @@ body {
   }
   .eyebrow {
     font-family: var(--font-mono), monospace;
-    @apply text-[0.68rem] uppercase tracking-[0.22em] text-ink-dim;
+    @apply text-[12px] text-ink-dim;
   }
   .mono-num {
     font-family: var(--font-mono), monospace;
