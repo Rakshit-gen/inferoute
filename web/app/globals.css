@@ -10,6 +10,7 @@
   --line: #e2e2dd;
   --ink: #0a0a0a;
   --ink-dim: #5a5a55;
+  --ink-body: #34342f;
   --route: #256ae8;
   --cache: #6b46c1;
   --alert: #c42b2b;
@@ -27,6 +28,7 @@
   --line: #27272b;
   --ink: #f4f4f0;
   --ink-dim: #9c9c97;
+  --ink-body: #cfcfca;
   --route: #f4f4f0;
   --cache: #a78bfa;
   --alert: #f87171;
@@ -687,5 +689,119 @@ button:hover > .dock-item .dock-tip,
   .dock-sep {
     height: 32px;
     margin: 0 3px 5px;
+  }
+}
+
+/* Loading blocks: a soft band of light sweeps across. */
+.skel {
+  border-radius: 0.6rem;
+  background: linear-gradient(90deg, var(--panel-2) 0%, color-mix(in srgb, var(--panel-2) 40%, var(--panel)) 50%, var(--panel-2) 100%);
+  background-size: 200% 100%;
+  animation: skel 1.6s ease-in-out infinite;
+}
+@keyframes skel {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skel { animation: none; }
+}
+
+/* Docs quickstart: a numbered dot on the rail beside each step. */
+.docs-steps {
+  counter-reset: step;
+}
+.docs-steps > li::before {
+  counter-increment: step;
+  content: counter(step);
+  position: absolute;
+  left: calc(-2rem - 14px);
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--void);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Homepage gateway diagram */
+.gw-grid {
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 9%, transparent) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.gw-node {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 0.6rem 0.8rem;
+  transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
+}
+.gw-node-on {
+  border-color: var(--route);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--route) 14%, transparent);
+}
+.gw-node-down {
+  border-color: color-mix(in srgb, var(--alert) 60%, transparent);
+  opacity: 0.7;
+}
+.gw-check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  border-radius: 7px;
+  padding: 0.4rem 0.55rem;
+  font-size: 13.5px;
+  color: var(--ink-dim);
+  transition: background-color 0.25s, color 0.25s;
+}
+.gw-tick {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: transparent;
+  transition: all 0.25s;
+}
+.gw-check-pass .gw-tick {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--void);
+}
+.gw-check-hit {
+  background: color-mix(in srgb, var(--route) 9%, transparent);
+  color: var(--route);
+}
+.gw-check-hit .gw-tick {
+  border-color: var(--route);
+  background: var(--route);
+  color: var(--void);
+}
+.gw-check-skip {
+  opacity: 0.55;
+}
+.gw-beam {
+  stroke-dasharray: 18 100;
+  stroke-dashoffset: 18;
+  animation: gw-beam 0.65s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+.gw-beam-late {
+  animation-delay: 0.35s;
+}
+@keyframes gw-beam {
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gw-beam {
+    animation: none;
+    stroke-dasharray: none;
   }
 }
