@@ -1,12 +1,13 @@
 import type { Metadata } from 'next'
 import { ClerkProvider } from '@clerk/nextjs'
-import { IBM_Plex_Sans, IBM_Plex_Mono, Ms_Madi, Caveat } from 'next/font/google'
+import { IBM_Plex_Sans, Fragment_Mono, Ms_Madi, Caveat } from 'next/font/google'
 import './globals.css'
 import { Providers } from './providers'
 import { Nav } from '@/components/nav'
+import { THEME_INIT } from '@/lib/theme'
 
 const sans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-sans' })
-const mono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variable: '--font-mono' })
+const mono = Fragment_Mono({ subsets: ['latin'], weight: '400', variable: '--font-mono' })
 const script = Ms_Madi({ subsets: ['latin'], weight: '400', variable: '--font-script' })
 const hand = Caveat({ subsets: ['latin'], weight: ['500', '600'], variable: '--font-hand' })
 
@@ -15,15 +16,16 @@ export const metadata: Metadata = {
   description: 'Live view of the inferoute inference gateway: backends, traffic, cache, routing.',
 }
 
-// Dispatch palette, so Clerk's modals/pages match the app.
+// Clerk reads the same theme tokens, so its dialogs follow light and dark.
 const clerkAppearance = {
   variables: {
-    colorBackground: '#ffffff',
-    colorPrimary: '#0a0a0a',
-    colorText: '#0a0a0a',
-    colorTextSecondary: '#5a5a55',
-    colorInputBackground: '#f3f3f0',
-    colorInputText: '#0a0a0a',
+    colorBackground: 'var(--panel)',
+    colorPrimary: 'var(--ink)',
+    colorText: 'var(--ink)',
+    colorTextSecondary: 'var(--ink-dim)',
+    colorInputBackground: 'var(--panel-2)',
+    colorInputText: 'var(--ink)',
+    colorNeutral: 'var(--ink)',
     borderRadius: '0.375rem',
   },
   elements: {
@@ -36,7 +38,10 @@ const clerkAppearance = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${mono.variable} ${script.variable} ${hand.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${sans.variable} ${mono.variable} ${script.variable} ${hand.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
+      </head>
       <body className="min-h-screen">
         <ClerkProvider appearance={clerkAppearance}>
           <Providers>
