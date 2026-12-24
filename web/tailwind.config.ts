@@ -20,6 +20,8 @@ const config: Config = {
         display: ['var(--font-sans)', 'system-ui', 'sans-serif'],
         sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
         mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
+        script: ['var(--font-script)', 'cursive'],
+        hand: ['var(--font-hand)', 'cursive'],
       },
       borderRadius: {
         DEFAULT: '0.375rem',
