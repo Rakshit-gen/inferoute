@@ -65,13 +65,18 @@ const faq = [
   },
 ]
 
-function Head({ title, children }: { title: string; children?: React.ReactNode }) {
+function Head({ title, children }: { title: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="max-w-xl">
       <h2 className="font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.02em] sm:text-[2.4rem]">{title}</h2>
       {children && <div className="mt-4 space-y-3 leading-relaxed text-ink-dim">{children}</div>}
     </div>
   )
+}
+
+// One word per heading set in script, the way you'd write it by hand on a whiteboard.
+function S({ children }: { children: React.ReactNode }) {
+  return <span className="font-script text-[1.32em] font-normal leading-[0.8] tracking-normal">{children}</span>
 }
 
 const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
@@ -85,7 +90,7 @@ export default function Landing() {
         <DottedRibbon className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
         <div className="relative mx-auto max-w-3xl text-center">
           <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
-            One OpenAI endpoint for all your <span className="text-route">GPU servers</span>
+            <S>One</S> OpenAI endpoint for all your <span className="text-route">GPU servers</span>
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
             inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
@@ -131,7 +136,7 @@ export default function Landing() {
 
       {/* drop-in */}
       <section className={split}>
-        <Head title="Change one line in your code">
+        <Head title={<>Change <S>one line</S> in your code</>}>
           <p>
             Your servers already speak the OpenAI API, and so does inferoute. Point any OpenAI SDK at the gateway and the
             rest of your code stays the same.
@@ -179,7 +184,7 @@ export default function Landing() {
       </section>
 
       <section>
-        <Head title="When a server dies, the others pick up its work">
+        <Head title={<>When a server <S>dies</S>, the others pick up its work</>}>
           <p>
             A real run: one of three servers was killed partway through and started again later. Its share moved to the
             other two within a second, and it was back in rotation two seconds after it came up. Hover the chart to read
@@ -192,7 +197,7 @@ export default function Landing() {
       </section>
 
       <section className={split}>
-        <Head title="Retries that never charge you twice">
+        <Head title={<>Retries that <S>never</S> charge you twice</>}>
           <p>
             A retry is only safe if the first server never started on the request. Once it might have, the request stays
             put, because generating the answer twice means paying for it twice.
@@ -212,7 +217,7 @@ export default function Landing() {
       </section>
 
       <section className={split}>
-        <Head title="Under a millisecond in the middle">
+        <Head title={<>Under a <S>millisecond</S> in the middle</>}>
           <p>
             The gateway adds about 0.5 ms at p50 and 1.2 ms at p99. A model takes hundreds of milliseconds to answer, so
             you won’t notice it.
@@ -243,7 +248,7 @@ export default function Landing() {
       </section>
 
       <section className={split}>
-        <Head title="A budget for every team">
+        <Head title={<>A budget for every <S>team</S></>}>
           <p>
             Each API key gets its own rate limit, token budget, concurrency cap, allowed models and priority. The batch job
             waits behind people, and an intern key stays on the small model.
