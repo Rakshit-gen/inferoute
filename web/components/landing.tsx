@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { Streamgraph } from '@/components/vendor/arc/streamgraph/streamgraph'
+import { FAILOVER_RUN } from '@/lib/failover-run'
 import { Logo } from '@/components/logo'
 
 // Colour rules for the whole page: lime is the path inferoute chose, violet is
@@ -545,6 +547,41 @@ export function SlowBackendChart() {
         </div>
       </Panel>
     </div>
+  )
+}
+
+/* -------------------------------------------------- a server goes down */
+
+const RUN_SERIES = [
+  { key: 'vllm-a', label: 'vllm-a' },
+  { key: 'vllm-b', label: 'vllm-b' },
+  { key: 'vllm-c', label: 'vllm-c (slow)' },
+]
+
+/** Measured requests per second per backend while one of them is killed and restarted. */
+export function FailoverStream() {
+  return (
+    <Panel
+      title="requests per second, by backend"
+      meta="measured, 35 s"
+      footer={
+        <>
+          <span>vllm-b killed at 12 s, restarted at 24 s, back in rotation at 26 s</span>
+          <span>3 mock backends · least_latency · 12 clients</span>
+        </>
+      }
+    >
+      <div className="arc-theme">
+        <Streamgraph
+          data={FAILOVER_RUN}
+          series={RUN_SERIES}
+          label="Requests per second by backend during a failover"
+          unit="req/s"
+          height={240}
+          categoryLabel="Time"
+        />
+      </div>
+    </Panel>
   )
 }
 

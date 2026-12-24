@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import {
   AffinityGrids,
+  FailoverStream,
   GatewayDiagram,
   InstallLine,
   InstallTabs,
@@ -172,6 +173,19 @@ export default function Landing() {
           </p>
         </Head>
         <SlowBackendChart />
+      </section>
+
+      <section>
+        <Head title="When a server dies, the others pick up its work">
+          <p>
+            A real run: one of three servers was killed partway through and started again later. Its share moved to the
+            other two within a second, and it was back in rotation two seconds after it came up. Hover the chart to read
+            each second.
+          </p>
+        </Head>
+        <div className="mt-10">
+          <FailoverStream />
+        </div>
       </section>
 
       <section className={split}>
