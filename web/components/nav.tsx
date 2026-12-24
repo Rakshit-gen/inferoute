@@ -61,7 +61,7 @@ export function Nav() {
       <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3 sm:gap-6">
         <Link href="/" className="flex shrink-0 items-center gap-2 font-display text-lg font-bold tracking-tight text-ink">
           <Logo className="h-6 w-6" />
-          infer<span className="text-route">oute</span>
+          <span>infer<span className="text-route">oute</span></span>
         </Link>
         <SignedIn>
           <nav className="hidden gap-1 md:flex">
