@@ -106,6 +106,27 @@ function Squiggle({ children }: { children: React.ReactNode }) {
   )
 }
 
+// A handwritten margin note with an arrow pointing at the thing it talks about.
+function Note({ children, arrow, className = '' }: { children: React.ReactNode; arrow: 'left' | 'down' | 'downleft'; className?: string }) {
+  const paths = {
+    left: 'M58 22 C 40 10, 22 12, 6 20 M6 20 l9 -7 M6 20 l10 4',
+    down: 'M30 4 C 22 18, 24 30, 32 44 M32 44 l-9 -5 M32 44 l2 -10',
+    downleft: 'M56 6 C 44 20, 30 30, 10 40 M10 40 l4 -10 M10 40 l11 1',
+  }
+  const svg = (
+    <svg viewBox="0 0 64 48" className="h-10 w-14 shrink-0 text-ink-dim" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d={paths[arrow]} />
+    </svg>
+  )
+  return (
+    <div className={`pointer-events-none absolute hidden select-none items-center gap-1 font-hand text-[21px] leading-tight text-ink-dim lg:flex ${className}`}>
+      {arrow === 'left' && svg}
+      <span className={arrow === 'left' ? '-rotate-3' : 'rotate-2'}>{children}</span>
+      {arrow !== 'left' && svg}
+    </div>
+  )
+}
+
 const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
 
 export default function Landing() {
@@ -140,7 +161,12 @@ export default function Landing() {
             </a>
           </div>
           <div className="mt-6 flex justify-center">
-            <InstallLine />
+            <div className="relative">
+              <InstallLine />
+              <Note arrow="left" className="left-full top-1/2 ml-2 w-56 -translate-y-1/2">
+                no GPU? runs on a laptop too
+              </Note>
+            </div>
           </div>
         </div>
         <div className="relative mt-16 sm:mt-20">
@@ -169,6 +195,10 @@ export default function Landing() {
             rest of your code stays the same.
           </p>
         </Head>
+        <div className="relative">
+          <Note arrow="downleft" className="-top-12 right-6 flex-row-reverse">
+            the only change
+          </Note>
         <Panel title="app.py" meta="Python · OpenAI SDK">
           <pre className="overflow-x-auto font-mono text-[12.5px] leading-relaxed text-ink-dim">
             <span className="text-ink">from</span> openai <span className="text-ink">import</span> OpenAI{'\n\n'}
@@ -179,6 +209,7 @@ export default function Landing() {
             client.chat.completions.create(model=<span className="text-ink">&quot;llama3&quot;</span>, ...)
           </pre>
         </Panel>
+        </div>
       </section>
 
       <RequestTrace
@@ -218,7 +249,10 @@ export default function Landing() {
             each second.
           </p>
         </Head>
-        <div className="mt-10">
+        <div className="relative mt-16">
+          <Note arrow="down" className="-top-12 left-[30%]">
+            vllm-b killed here
+          </Note>
           <FailoverStream />
         </div>
       </section>
