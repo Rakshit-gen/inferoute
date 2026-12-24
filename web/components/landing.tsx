@@ -364,7 +364,7 @@ export function RequestTrace({ heading }: { heading: React.ReactNode }) {
   const N = STEPS.length
   const active = Math.min(N - 1, Math.floor(p * N * 0.999))
   return (
-    <div ref={ref} className="relative lg:h-[320vh]">
+    <div ref={ref} className="relative lg:h-[200vh]">
       <div className="lg:sticky lg:top-0 lg:flex lg:h-screen lg:items-center">
         <div className="grid w-full gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:gap-14">
           <div>
