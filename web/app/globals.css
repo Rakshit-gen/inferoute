@@ -589,7 +589,7 @@ html {
   height: var(--s);
   border-radius: calc(var(--s) * 0.235);
   background: linear-gradient(180deg, color-mix(in oklab, var(--c) 7%, #fff), color-mix(in oklab, var(--c) 16%, #fff));
-  color: var(--c);
+  color: #2a2a27;
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--c) 22%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.9),
     0 1px 1.5px rgb(0 0 0 / 0.06), 0 4px 10px -4px color-mix(in oklab, var(--c) 35%, transparent);
   transition: background 200ms, color 200ms;
@@ -610,7 +610,7 @@ html {
 }
 [data-theme='dark'] .dock-tile {
   background: linear-gradient(180deg, color-mix(in oklab, var(--c) 22%, #1c1c1f), color-mix(in oklab, var(--c) 12%, #161618));
-  color: color-mix(in oklab, var(--c) 70%, #fff);
+  color: #d6d6d1;
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--c) 30%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.06),
     0 4px 10px -4px rgb(0 0 0 / 0.7);
 }
