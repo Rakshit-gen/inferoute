@@ -30,14 +30,6 @@ const outcomes = [
   { code: '504 · timeout', then: 'returned, and the backend is charged the full timeout', retry: false },
 ]
 
-const overhead = [
-  { row: 'Direct to backend', rps: '~140,000', p50: '0.4', p99: '1.6' },
-  { row: 'Through inferoute', rps: '~65,000', p50: '0.9', p99: '2.9', us: true },
-  { row: '+ API-key auth', rps: '~62,000', p50: '0.9', p99: '2.9' },
-  { row: '+ rate limit, in-process', rps: '~64,000', p50: '0.9', p99: '2.9' },
-  { row: '+ rate limit, Redis', rps: '~35,000', p50: '1.9', p99: '3.3' },
-]
-
 const ops = [
   { k: '/metrics', v: 'Prometheus: time to first byte, gap between stream chunks, output tokens per second, per backend.' },
   { k: 'OTLP', v: 'OpenTelemetry traces. Each backend attempt is a span, and the backend gets a traceparent for it.' },
@@ -45,25 +37,6 @@ const ops = [
   { k: 'SIGTERM', v: 'Drain delay, then waits for open streams to finish.' },
   { k: '/admin/', v: 'Drain a backend before a restart, reload, and see every backend’s state.' },
   { k: '-check', v: 'Validates a config file before you deploy it.' },
-]
-
-const faq = [
-  {
-    q: 'Which inference servers does it work with?',
-    a: 'Anything that speaks the OpenAI API, including vLLM, SGLang, llama.cpp and Ollama.',
-  },
-  {
-    q: 'Is it a hosted service?',
-    a: 'No. It is one Go binary you run next to your servers, configured by one JSON file. MIT licensed.',
-  },
-  {
-    q: 'Can I try it without a GPU?',
-    a: 'Yes. scripts/local-stack.sh starts the gateway in front of two mock backends that stream replies back.',
-  },
-  {
-    q: 'Does it slow responses down?',
-    a: 'About 0.5 ms at p50. Streams are passed through chunk by chunk, never buffered.',
-  },
 ]
 
 function Head({ title, children }: { title: React.ReactNode; children?: React.ReactNode }) {
@@ -278,37 +251,6 @@ export default function Landing() {
       </section>
 
       <section className={split}>
-        <Head title={<>Under a <S>millisecond</S> in the middle</>}>
-          <p>
-            The gateway adds about 0.5 ms at p50 and 1.2 ms at p99. A model takes hundreds of milliseconds to answer, so
-            you won’t notice it.
-          </p>
-        </Head>
-        <Panel title="gateway overhead" meta="64 connections · medians of 3 runs" flush>
-          <table className="w-full font-mono text-[12.5px]">
-            <thead>
-              <tr className="text-left text-[12px] text-ink-dim">
-                <th className="px-4 py-3 font-normal sm:px-5" />
-                <th className="py-3 text-right font-normal">req/s</th>
-                <th className="py-3 text-right font-normal">p50 ms</th>
-                <th className="py-3 pr-4 text-right font-normal sm:pr-5">p99 ms</th>
-              </tr>
-            </thead>
-            <tbody>
-              {overhead.map((r) => (
-                <tr key={r.row} className={`border-t border-line ${r.us ? 'text-route' : 'text-ink-dim'}`}>
-                  <td className={`px-4 py-3 sm:px-5 ${r.us ? '' : 'text-ink'}`}>{r.row}</td>
-                  <td className="py-3 text-right tabular-nums">{r.rps}</td>
-                  <td className="py-3 text-right tabular-nums">{r.p50}</td>
-                  <td className="py-3 pr-4 text-right tabular-nums sm:pr-5">{r.p99}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Panel>
-      </section>
-
-      <section className={split}>
         <Head title={<>A budget for every <S>team</S></>}>
           <p>
             Each API key gets its own rate limit, token budget, concurrency cap, allowed models and priority. The batch job
@@ -356,20 +298,9 @@ export default function Landing() {
         </dl>
       </section>
 
-      <section className={split}>
-        <Head title="Questions" />
-        <dl>
-          {faq.map((f) => (
-            <div key={f.q} className="border-t border-line py-5">
-              <dt className="font-medium text-ink">{f.q}</dt>
-              <dd className="mt-1.5 text-sm leading-relaxed text-ink-dim">{f.a}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-
       <section id="install" className={`${split} scroll-mt-20`}>
         <Head title="Install">
+          <p>One Go binary you run next to your servers, set up with one JSON file. MIT licensed, not a hosted service.</p>
           <p>
             Then add the gateway on{' '}
             <Link href="/connections" className="text-ink underline decoration-line underline-offset-4 hover:decoration-route">
