@@ -76,12 +76,12 @@ export function Panel({
   children: React.ReactNode
 }) {
   return (
-    <div className="min-w-0 overflow-hidden rounded-md border border-line bg-panel">
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-md border border-line bg-panel">
       <div className="flex h-10 items-center justify-between gap-4 border-b border-line px-4 font-mono text-[12px] text-ink-dim">
         <span className="min-w-0 truncate text-ink">{title}</span>
         {meta && <span className="shrink-0">{meta}</span>}
       </div>
-      <div className={flush ? '' : 'p-4 sm:p-5'}>{children}</div>
+      <div className={`flex-1 ${flush ? '' : 'p-4 sm:p-5'}`}>{children}</div>
       {footer && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 font-mono text-[12px] text-ink-dim">
           {footer}
