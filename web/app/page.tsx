@@ -46,38 +46,9 @@ function S({ children }: { children: React.ReactNode }) {
   return <span className="font-script text-[1.32em] font-normal leading-[0.8] tracking-normal">{children}</span>
 }
 
-// Highlighter pass over a phrase.
-function Mark({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="bg-[linear-gradient(transparent_55%,#fde58a_55%,#fde58a_92%,transparent_92%)] px-0.5 text-ink dark:bg-[linear-gradient(transparent_55%,rgba(250,204,21,0.3)_55%,rgba(250,204,21,0.3)_92%,transparent_92%)]">
-      {children}
-    </span>
-  )
-}
-
-// Wobbly pen underline.
-function Squiggle({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="relative inline-block whitespace-nowrap">
-      {children}
-      <svg viewBox="0 0 300 14" preserveAspectRatio="none" className="absolute -bottom-2 left-0 h-3 w-full" aria-hidden="true">
-        <path
-          d="M3 9 C 40 3, 70 12, 110 7 S 180 3, 220 8 S 280 10, 297 5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-        />
-      </svg>
-    </span>
-  )
-}
-
 // A handwritten margin note with an arrow pointing at the thing it talks about.
-function Note({ children, arrow, className = '' }: { children: React.ReactNode; arrow: 'left' | 'down' | 'downleft'; className?: string }) {
+function Note({ children, arrow, className = '' }: { children: React.ReactNode; arrow: 'downleft'; className?: string }) {
   const paths = {
-    left: 'M58 22 C 40 10, 22 12, 6 20 M6 20 l9 -7 M6 20 l10 4',
-    down: 'M30 4 C 22 18, 24 30, 32 44 M32 44 l-9 -5 M32 44 l2 -10',
     downleft: 'M56 6 C 44 20, 30 30, 10 40 M10 40 l4 -10 M10 40 l11 1',
   }
   const svg = (
@@ -107,7 +78,7 @@ export default function Landing() {
         <HeroShader className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
         <div className="relative mx-auto max-w-3xl text-center">
           <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
-            <S>One</S> OpenAI endpoint for all your <Squiggle>GPU servers</Squiggle>
+            <S>One</S> OpenAI endpoint for all your GPU servers
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
             inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
