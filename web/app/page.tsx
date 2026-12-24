@@ -108,6 +108,17 @@ export default function Landing() {
         />
       </section>
 
+      <section className="band band-blue !py-0">
+        <dl className="grid grid-cols-2 lg:grid-cols-4">
+          {stats.map(([n, l], i) => (
+            <div key={n} className={`px-2 py-10 sm:px-6 sm:py-14 ${i % 2 ? 'border-l border-line' : ''} ${i > 1 ? 'border-t border-line lg:border-t-0' : ''} ${i === 2 ? 'lg:border-l' : ''}`}>
+              <dt className="mono-num font-display text-[2.2rem] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-[3rem]">{n}</dt>
+              <dd className="mt-3 max-w-[15rem] text-[14px] leading-snug text-ink-dim">{l}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
       {/* drop-in */}
       <section className={split}>
         <Head title={<><S>Change one line</S> in your code</>}>
@@ -168,16 +179,6 @@ export default function Landing() {
         <FailoverSequence />
       </section>
 
-      <section className="!py-0">
-        <dl className="grid grid-cols-2 lg:grid-cols-4">
-          {stats.map(([n, l], i) => (
-            <div key={n} className={`px-2 py-10 sm:px-6 sm:py-14 ${i % 2 ? 'border-l border-line' : ''} ${i > 1 ? 'border-t border-line lg:border-t-0' : ''} ${i === 2 ? 'lg:border-l' : ''}`}>
-              <dt className="mono-num font-display text-[2.2rem] font-semibold leading-none tracking-[-0.03em] text-ink sm:text-[3rem]">{n}</dt>
-              <dd className="mt-3 max-w-[15rem] text-[14px] leading-snug text-ink-dim">{l}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
 
       <section className={`${split} band`}>
         <Head title={<><S>Retries</S> that never charge you twice</>}>
@@ -240,7 +241,7 @@ export default function Landing() {
         <OpsList ops={ops} />
       </section>
 
-      <section id="install" className={`${split} scroll-mt-20`}>
+      <section id="install" className={`${split} band scroll-mt-20`}>
         <Head title={<S>Install</S>}>
           <p>One Go binary you run next to your servers, set up with one JSON file. MIT licensed, not a hosted service.</p>
           <p>
