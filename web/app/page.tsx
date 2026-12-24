@@ -257,25 +257,6 @@ export default function Landing() {
         <InstallTabs />
       </section>
 
-      <section>
-        <div className="band-ink cta-card flex flex-col items-start justify-between gap-6 rounded-2xl px-7 py-9 sm:flex-row sm:items-center sm:px-12 sm:py-12">
-          <h2 className="font-display text-[1.6rem] font-semibold leading-[1.1] tracking-[-0.02em] text-ink-dim sm:text-[2.2rem]">
-            <S>One endpoint</S> in front of
-            <br />
-            every GPU server you run
-          </h2>
-          <div className="flex shrink-0 flex-wrap gap-3">
-            <a href="#install" className="key key-ink h-11 gap-2 pl-5 pr-4">
-              Get started
-              <Arrow />
-            </a>
-            <Link href="/docs" className="key h-11 px-5">
-              Read the docs
-            </Link>
-          </div>
-        </div>
-      </section>
-
       <footer className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-ink-dim">
         <span>inferoute v0.4.0, MIT</span>
         <span className="flex gap-5">
