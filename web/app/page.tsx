@@ -42,27 +42,9 @@ function Head({ title, children }: { title: React.ReactNode; children?: React.Re
   )
 }
 
-// One word per heading set in script, the way you'd write it by hand on a whiteboard.
+// One word per heading written by hand, the way you'd mark it up on a whiteboard.
 function S({ children }: { children: React.ReactNode }) {
-  return <span className="font-script text-[1.32em] font-normal leading-[0.8] tracking-normal">{children}</span>
-}
-
-// A handwritten margin note with an arrow pointing at the thing it talks about.
-function Note({ children, arrow, className = '' }: { children: React.ReactNode; arrow: 'downleft'; className?: string }) {
-  const paths = {
-    downleft: 'M56 6 C 44 20, 30 30, 10 40 M10 40 l4 -10 M10 40 l11 1',
-  }
-  const svg = (
-    <svg viewBox="0 0 64 48" className="h-10 w-14 shrink-0 text-ink-dim" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-      <path d={paths[arrow]} />
-    </svg>
-  )
-  return (
-    <div className={`pointer-events-none absolute hidden select-none items-center gap-1 font-hand text-[21px] leading-tight text-ink-dim lg:flex ${className}`}>
-      <span className="rotate-2">{children}</span>
-      {svg}
-    </div>
-  )
+  return <span className="font-hand text-[1.08em] font-normal leading-[0.9] tracking-normal text-route [-webkit-text-stroke:0.022em_currentColor]">{children}</span>
 }
 
 const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
@@ -125,15 +107,19 @@ export default function Landing() {
           </p>
         </Head>
         <div className="relative">
-          <Note arrow="downleft" className="-top-12 right-6 flex-row-reverse">
-            the only change
-          </Note>
         <Panel title="app.py" meta="Python, OpenAI SDK">
           <pre className="overflow-x-auto font-mono text-[12.5px] leading-relaxed text-ink-dim">
             <span className="text-ink">from</span> openai <span className="text-ink">import</span> OpenAI{'\n\n'}
             client = OpenAI({'\n'}
             {'    '}
-            <span className="text-route">base_url=&quot;http://inferoute:8081/v1&quot;</span>,{'\n'}
+            <span className="text-route">base_url=&quot;http://inferoute:8081/v1&quot;</span>,
+            <span aria-hidden className="pointer-events-none absolute ml-2 hidden select-none items-center gap-1.5 font-hand text-[19px] leading-none text-ink lg:inline-flex">
+              <svg viewBox="0 0 60 24" className="h-6 w-[60px] -translate-y-0.5 text-route" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M58 16 C 44 4, 22 4, 6 12 M6 12 l8 0.5 M6 12 l4.4 -6.7" />
+              </svg>
+              the only change
+            </span>
+            {'\n'}
             {'    '}api_key=INFEROUTE_KEY,{'\n'}){'\n\n'}
             client.chat.completions.create(model=<span className="text-ink">&quot;llama3&quot;</span>, ...)
           </pre>

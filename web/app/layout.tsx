@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { ClerkProvider } from '@clerk/nextjs'
-import { IBM_Plex_Sans, Fragment_Mono, Ms_Madi, Gochi_Hand } from 'next/font/google'
+import { IBM_Plex_Sans, Fragment_Mono } from 'next/font/google'
+import localFont from 'next/font/local'
 import './globals.css'
 import { Providers } from './providers'
 import { Nav } from '@/components/nav'
@@ -9,8 +10,8 @@ import { THEME_INIT } from '@/lib/theme'
 
 const sans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-sans' })
 const mono = Fragment_Mono({ subsets: ['latin'], weight: '400', variable: '--font-mono' })
-const script = Ms_Madi({ subsets: ['latin'], weight: '400', variable: '--font-script' })
-const hand = Gochi_Hand({ subsets: ['latin'], weight: '400', variable: '--font-hand' })
+// One hand-drawn face for every highlight and margin note. Excalifont, SIL OFL 1.1, licence in app/fonts/OFL.txt.
+const hand = localFont({ src: './fonts/Excalifont-Regular.woff2', variable: '--font-hand', display: 'swap' })
 
 export const metadata: Metadata = {
   title: 'inferoute',
@@ -41,7 +42,7 @@ const clerkAppearance = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${sans.variable} ${mono.variable} ${script.variable} ${hand.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${sans.variable} ${mono.variable} ${hand.variable}`}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
       </head>
