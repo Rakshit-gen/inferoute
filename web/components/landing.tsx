@@ -76,13 +76,13 @@ export function Panel({
 }) {
   return (
     <div className="min-w-0 overflow-hidden rounded-md border border-line bg-panel">
-      <div className="flex h-10 items-center justify-between gap-4 border-b border-line px-4 font-mono text-[11px] text-ink-dim">
+      <div className="flex h-10 items-center justify-between gap-4 border-b border-line px-4 font-mono text-[12px] text-ink-dim">
         <span className="min-w-0 truncate text-ink">{title}</span>
         {meta && <span className="shrink-0">{meta}</span>}
       </div>
       <div className={flush ? '' : 'p-4 sm:p-5'}>{children}</div>
       {footer && (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 font-mono text-[11px] text-ink-dim">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 font-mono text-[12px] text-ink-dim">
           {footer}
         </div>
       )}
@@ -137,16 +137,22 @@ const DOES = ['route', 'retry', 'limit', 'cache', 'trace']
 
 /**
  * What inferoute is, in one picture: your apps on the left, one endpoint in the
- * middle, your own servers on the right. Lines are static; a slow dash shows
- * which way requests travel.
+ * middle, your own servers on the right. A slow dash shows which way requests go.
  */
 export function GatewayDiagram() {
-  const ys = (n: number) => Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * 100)
-  const cy = ys(CLIENTS.length)
-  const sy = ys(SERVERS.length)
+  const W = 1000
+  const H = 360
+  const GX = 380
+  const GW = 240
+  const GY = 70
+  const GH = 250
+  const MID = GY + 44 + 2.5 * 38 + 6 // vertical centre of the capability rows
+  const cy = [125, 195, 265]
+  const sy = [100, 165, 230, 295]
+  const BOX = { w: 200, h: 48 }
   return (
-    <div className="rounded-md border border-line bg-panel/80">
-      <div className="flex h-10 items-center justify-between border-b border-line px-4 font-mono text-[11px] text-ink-dim">
+    <div className="rounded-md border border-line bg-panel">
+      <div className="flex h-10 items-center justify-between border-b border-line px-4 font-mono text-[12px] text-ink-dim">
         <span className="text-ink">your apps → one endpoint → your servers</span>
         <span className="hidden sm:inline">OpenAI API in, OpenAI API out</span>
       </div>
