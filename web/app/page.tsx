@@ -147,9 +147,12 @@ export default function Landing() {
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <a
               href="#install"
-              className="rounded bg-route px-5 py-2.5 text-sm font-semibold text-void transition-colors hover:bg-[#d4f76e]"
+              className="group inline-flex h-11 items-center gap-2 rounded-lg bg-ink pl-5 pr-4 text-[15px] font-medium text-void shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.2),0_4px_12px_-2px_rgba(0,0,0,0.18)] transition-[background-color,transform] duration-150 hover:bg-[#262624] active:scale-[0.97]"
             >
               Get started
+              <span aria-hidden className="transition-transform duration-200 group-hover:translate-x-0.5">
+                →
+              </span>
             </a>
             <a
               href={GITHUB}
