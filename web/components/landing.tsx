@@ -245,7 +245,7 @@ export function GatewayDiagram() {
             <span className="font-display text-sm font-semibold text-ink">inferoute</span>
             <span className="text-[11px] text-ink-dim">:8081/v1</span>
           </div>
-          <div className="mt-2 text-[11px] text-ink-dim">{DOES.map(([k]) => k).join(' · ')}</div>
+          <div className="mt-2 text-[11px] text-ink-dim">{DOES.map(([k]) => k).join(', ')}</div>
         </div>
         <div className="mx-auto h-4 w-px bg-line" />
         <div className="grid grid-cols-2 gap-1.5">

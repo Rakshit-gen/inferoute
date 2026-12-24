@@ -62,11 +62,11 @@ export function Traffic({
 
       <div className="grid gap-3 md:grid-cols-2">
         <div className="panel p-4">
-          <div className="eyebrow mb-2">throughput · req/s</div>
+          <div className="eyebrow mb-2">throughput (req/s)</div>
           <Sparkline points={rateHistory} />
         </div>
         <div className="panel p-4">
-          <div className="eyebrow mb-2">p99 latency · ms</div>
+          <div className="eyebrow mb-2">p99 latency (ms)</div>
           <Sparkline points={latencyHistory} color="var(--cache)" />
         </div>
       </div>

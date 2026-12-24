@@ -12,7 +12,7 @@ const script = Ms_Madi({ subsets: ['latin'], weight: '400', variable: '--font-sc
 const hand = Caveat({ subsets: ['latin'], weight: ['500', '600'], variable: '--font-hand' })
 
 export const metadata: Metadata = {
-  title: 'inferoute · dispatch',
+  title: 'inferoute',
   description: 'Live view of the inferoute inference gateway: backends, traffic, cache, routing.',
 }
 

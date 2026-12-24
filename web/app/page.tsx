@@ -16,10 +16,10 @@ const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
 // What the gateway does with each upstream outcome. From internal/proxy and the 0.4.0 changelog.
 const outcomes = [
   { code: 'connection refused', then: 'retried on another backend', retry: true },
-  { code: '429 · 503', then: 'retried on another backend', retry: true },
+  { code: '429, 503', then: 'retried on another backend', retry: true },
   { code: '521 522 523 530', then: 'retried, caller gets a JSON 502 instead of a CDN error page', retry: true },
-  { code: '502 · 524', then: 'returned as is: the backend may already be generating', retry: false },
-  { code: '504 · timeout', then: 'returned, and the backend is charged the full timeout', retry: false },
+  { code: '502, 524', then: 'returned as is: the backend may already be generating', retry: false },
+  { code: '504, timeout', then: 'returned, and the backend is charged the full timeout', retry: false },
 ]
 
 const ops = [
@@ -160,7 +160,7 @@ export default function Landing() {
           <Note arrow="downleft" className="-top-12 right-6 flex-row-reverse">
             the only change
           </Note>
-        <Panel title="app.py" meta="Python · OpenAI SDK">
+        <Panel title="app.py" meta="Python, OpenAI SDK">
           <pre className="overflow-x-auto font-mono text-[12.5px] leading-relaxed text-ink-dim">
             <span className="text-ink">from</span> openai <span className="text-ink">import</span> OpenAI{'\n\n'}
             client = OpenAI({'\n'}
@@ -287,7 +287,7 @@ export default function Landing() {
       </section>
 
       <footer className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs text-ink-dim">
-        <span>inferoute v0.4.0 · MIT</span>
+        <span>inferoute v0.4.0, MIT</span>
         <span className="flex gap-5">
           <Link href="/docs" className="hover:text-ink">
             docs

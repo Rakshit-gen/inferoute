@@ -63,7 +63,7 @@ export function DispatchStrip({
         <Wire />
         <Node label="rate-limit" sub={rateLimit ? 'token bucket' : 'off'} tone={rateLimit ? 'idle' : 'dim'} />
         <Wire />
-        <Node label="cache" sub={cache ? 'semantic · NuclaDB' : 'off'} tone={cache ? 'cache' : 'dim'} />
+        <Node label="cache" sub={cache ? 'semantic, NuclaDB' : 'off'} tone={cache ? 'cache' : 'dim'} />
         <Wire />
         <Node label="round-robin" sub={`${backends.length || '-'} backend${backends.length === 1 ? '' : 's'}`} />
         <Wire active />

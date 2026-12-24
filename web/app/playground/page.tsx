@@ -78,7 +78,7 @@ export default function Playground() {
       })
       setResult(r)
       const why = explain(r.status)
-      if (why) setError(why + (r.body ? ` · ${r.body.trim().slice(0, 200)}` : ''))
+      if (why) setError(why + (r.body ? `: ${r.body.trim().slice(0, 200)}` : ''))
     } catch (e) {
       if (e instanceof NoGatewayError) setError(explain(409)!)
       else if (e instanceof DOMException && e.name === 'AbortError') {
@@ -189,7 +189,7 @@ export default function Playground() {
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <span className="eyebrow">route taken</span>
                   <span className="mono-num ml-auto text-xs text-ink-dim">
-                    {result.ttfbMs != null && `first byte ${ms(result.ttfbMs)} · `}
+                    {result.ttfbMs != null && `first byte ${ms(result.ttfbMs)}, `}
                     {ms(result.latencyMs)}
                   </span>
                   {result.streamed && (
@@ -212,7 +212,7 @@ export default function Playground() {
               </div>
 
               <details className="panel p-4">
-                <summary className="eyebrow cursor-pointer">raw response · HTTP {result.status}</summary>
+                <summary className="eyebrow cursor-pointer">raw response, HTTP {result.status}</summary>
                 <pre className="mono-num mt-2 max-h-80 overflow-auto text-xs text-ink-dim">
                   {prettyBody(result.body)}
                 </pre>

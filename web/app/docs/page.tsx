@@ -819,7 +819,7 @@ inferouted -config config.example.json`}</Pre>
       </ul>
 
       <footer className="mt-16 border-t border-line pt-6 text-xs text-ink-dim">
-        inferoute ·{' '}
+        Source on GitHub:{' '}
         <a href={GITHUB} className="hover:text-ink">
           github.com/Rakshit-gen/inferoute
         </a>

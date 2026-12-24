@@ -44,7 +44,7 @@ export default function ConnectionsPage() {
         <div className="eyebrow">add a gateway</div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
-            <span className="eyebrow mb-1 block">name · optional</span>
+            <span className="eyebrow mb-1 block">name (optional)</span>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-us-east" className={inputCls} />
           </label>
           <label className="block">
@@ -59,7 +59,7 @@ export default function ConnectionsPage() {
           </label>
         </div>
         <label className="block">
-          <span className="eyebrow mb-1 block">api key · optional</span>
+          <span className="eyebrow mb-1 block">api key (optional)</span>
           <input
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
@@ -135,7 +135,7 @@ function ConnectionRow({
           </div>
           <div className="mono-num truncate text-xs text-ink-dim">
             {conn.url}
-            {conn.hasApiKey ? ' · keyed' : ''}
+            {conn.hasApiKey ? ', keyed' : ''}
           </div>
         </div>
         <button
@@ -231,7 +231,7 @@ function ProbeLine({ probe }: { probe: ProbeResult }) {
   return (
     <p className="mt-2 text-xs text-route">
       reachable{probe.latencyMs != null ? ` in ${ms(probe.latencyMs)}` : ''}
-      {feats.length ? ` · ${feats.join(' · ')}` : ''}
+      {feats.length ? `, ${feats.join(', ')}` : ''}
     </p>
   )
 }
