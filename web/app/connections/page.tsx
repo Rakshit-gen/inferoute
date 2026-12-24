@@ -131,7 +131,7 @@ function ConnectionRow({
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
             <span className="text-sm text-ink">{conn.name}</span>
-            {isActive && <span className="eyebrow text-route">active</span>}
+            {isActive && <span className="ml-2 inline-flex items-center gap-1.5 rounded border border-line px-1.5 py-px font-mono text-[11px] text-ink"><span className="h-1.5 w-1.5 rounded-full bg-ok" />active</span>}
           </div>
           <div className="mono-num truncate text-xs text-ink-dim">
             {conn.url}
