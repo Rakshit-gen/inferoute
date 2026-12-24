@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { DottedRibbon } from '@/components/dotted-ribbon'
+import { HeroShader } from '@/components/hero-shader'
 import { ScrollProgress } from '@/components/scroll-progress'
 import { FailoverSequence, ScrollLoop, StrategyRail, WordReveal } from '@/components/scroll-fx'
 import {
@@ -48,7 +48,7 @@ function S({ children }: { children: React.ReactNode }) {
 // Highlighter pass over a phrase.
 function Mark({ children }: { children: React.ReactNode }) {
   return (
-    <span className="bg-[linear-gradient(transparent_55%,#fde58a_55%,#fde58a_92%,transparent_92%)] px-0.5 text-ink">
+    <span className="bg-[linear-gradient(transparent_55%,#fde58a_55%,#fde58a_92%,transparent_92%)] px-0.5 text-ink dark:bg-[linear-gradient(transparent_55%,rgba(250,204,21,0.3)_55%,rgba(250,204,21,0.3)_92%,transparent_92%)]">
       {children}
     </span>
   )
@@ -102,8 +102,8 @@ export default function Landing() {
       <ScrollLoop />
       {/* hero */}
       <section className="relative pb-24 pt-12 sm:pb-32 sm:pt-20">
-        {/* the ribbon lives only here, full bleed behind the hero copy */}
-        <DottedRibbon className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
+        {/* shader behind the hero copy */}
+        <HeroShader className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
         <div className="relative mx-auto max-w-3xl text-center">
           <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
             <S>One</S> OpenAI endpoint for all your <Squiggle>GPU servers</Squiggle>
