@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { DocsToc } from '@/components/docs-fx'
+import { DocsToc, Lifecycle } from '@/components/docs-fx'
 
 const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
 
@@ -373,46 +373,17 @@ export default function Docs() {
         Every call to <Code>POST /v1/chat/completions</Code> goes through the same sequence, in the
         order the code runs it.
       </P>
-      <ol className="mt-4 space-y-4">
-        {[
-          [
-            'Parse and identify',
-            'inferoute reads the JSON body and pulls out the "model" field. A body that is not valid JSON, or has no "model", is rejected with HTTP 400 before anything else runs. If the name matches a model alias, it is swapped for the real name here.',
-          ],
-          [
-            'API-key check',
-            'If you configured an api_keys allowlist, the "Authorization: Bearer <key>" header must carry one of those keys. Otherwise the request gets HTTP 401. If the list is empty, this step does nothing.',
-          ],
-          [
-            'Rate limit',
-            'If rate limiting is on, the caller\'s token bucket (keyed on their API key, or their IP address if there is no key) must have a token available. If not, the caller gets HTTP 429 and the request stops here.',
-          ],
-          [
-            'Cache lookup',
-            'If caching is on and the request offers no tools, inferoute looks for a stored answer to this conversation from this caller. In exact mode that is a lookup by hash; in semantic mode the prompt is embedded and a close match with the same last user message counts. A hit is replayed with a fresh id and created time, and no backend is contacted. The response carries X-Inferoute-Cache: hit.',
-          ],
-          [
-            'Pick a backend',
-            'On a cache miss, inferoute takes the healthy backends that serve this model and picks one using the configured "load_balancing" strategy (round_robin by default). If none are healthy or none serve the model, the caller gets HTTP 503.',
-          ],
-          [
-            'Forward and, if needed, fail over',
-            'The request is forwarded to the chosen backend. Only when it could not have done the work (no connection, or 429, 502, 503, 504) is it tried on another backend, up to three attempts. A backend that has the request keeps it: a timeout gets the caller a 504 and a 500 is passed back, so a generation is never run twice.',
-          ],
-          [
-            'Stream back and record',
-            'The backend\'s response is written to the caller as it arrives, never buffered. The response gets X-Inferoute-Backend naming the server that handled it. A successful, non-streamed answer to a cacheable request is stored in the cache in the background. Counters and the latency histogram are updated.',
-          ],
-        ].map(([title, body], i) => (
-          <li key={title} className="flex gap-4">
-            <span className="mono-num shrink-0 text-sm text-ink-dim">{String(i + 1).padStart(2, '0')}</span>
-            <div className="border-l border-line pl-4">
-              <div className="font-display text-sm font-semibold text-ink">{title}</div>
-              <p className="mt-1 text-sm leading-relaxed text-ink-dim">{body}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
+      <Lifecycle
+        steps={[
+          { title: 'Parse and identify', body: 'inferoute reads the JSON body and pulls out the "model" field. A body that is not valid JSON, or has no "model", is rejected with HTTP 400 before anything else runs. If the name matches a model alias, it is swapped for the real name here.', exit: '400' },
+          { title: 'API-key check', body: 'If you configured an api_keys allowlist, the "Authorization: Bearer <key>" header must carry one of those keys. Otherwise the request gets HTTP 401. If the list is empty, this step does nothing.', exit: '401' },
+          { title: 'Rate limit', body: 'If rate limiting is on, the caller\'s token bucket (keyed on their API key, or their IP address if there is no key) must have a token available. If not, the caller gets HTTP 429 and the request stops here.', exit: '429' },
+          { title: 'Cache lookup', body: 'If caching is on and the request offers no tools, inferoute looks for a stored answer to this conversation from this caller. In exact mode that is a lookup by hash; in semantic mode the prompt is embedded and a close match with the same last user message counts. A hit is replayed with a fresh id and created time, and no backend is contacted. The response carries X-Inferoute-Cache: hit.', exit: 'cache hit', ok: true },
+          { title: 'Pick a backend', body: 'On a cache miss, inferoute takes the healthy backends that serve this model and picks one using the configured "load_balancing" strategy (round_robin by default). If none are healthy or none serve the model, the caller gets HTTP 503.', exit: '503' },
+          { title: 'Forward and, if needed, fail over', body: 'The request is forwarded to the chosen backend. Only when it could not have done the work (no connection, or 429, 502, 503, 504) is it tried on another backend, up to three attempts. A backend that has the request keeps it: a timeout gets the caller a 504 and a 500 is passed back, so a generation is never run twice.', exit: '504, no retry' },
+          { title: 'Stream back and record', body: 'The backend\'s response is written to the caller as it arrives, never buffered. The response gets X-Inferoute-Backend naming the server that handled it. A successful, non-streamed answer to a cacheable request is stored in the cache in the background. Counters and the latency histogram are updated.', exit: '200', ok: true },
+        ]}
+      />
 
       <H2 id="concepts">Concepts and vocabulary</H2>
       <P>Terms this documentation uses, defined once.</P>
