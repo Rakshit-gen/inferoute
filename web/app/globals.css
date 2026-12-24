@@ -351,3 +351,23 @@ body::after {
   opacity: min(1, calc(var(--p) * 40));
 }
 
+/* The page scrollbar: thin, rounded, quiet until you reach for it. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #c9c9c3 transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: #c9c9c3 padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8a8a84 padding-box;
+}
