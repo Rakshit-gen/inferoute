@@ -82,7 +82,7 @@ export default function Landing() {
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
             inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
-            a healthy server, <Mark>retries the ones that fail</Mark>, and keeps long chats fast.
+            a healthy server, retries the ones that fail, and keeps long chats fast.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <a href="#install" className="key key-ink group h-11 gap-2 pl-5 pr-4">
