@@ -158,13 +158,13 @@ export default function Landing() {
               href={GITHUB}
               target="_blank"
               rel="noreferrer"
-              className="rounded border border-line px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-ink-dim"
+              className="inline-flex h-11 items-center rounded-lg border border-line bg-panel px-5 text-[15px] font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-[border-color,background-color,transform] duration-150 hover:border-[#c9c9c3] hover:bg-panel-2 active:scale-[0.97]"
             >
               View on GitHub
             </a>
           </div>
           <div className="mt-6 flex justify-center">
-            <div className="relative">
+            <div className="relative w-full max-w-xl">
               <InstallLine />
               <Note arrow="left" className="left-full top-1/2 ml-2 w-56 -translate-y-1/2">
                 no GPU? runs on a laptop too
