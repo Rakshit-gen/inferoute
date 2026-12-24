@@ -22,6 +22,7 @@ html {
 }
 
 body {
+  overflow-x: clip;
   /* transparent so the fixed DottedRibbon canvas behind it shows through */
   color: var(--ink);
   font-family: var(--font-sans), system-ui, sans-serif;

@@ -4,7 +4,6 @@ import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google'
 import './globals.css'
 import { Providers } from './providers'
 import { Nav } from '@/components/nav'
-import { DottedRibbon } from '@/components/dotted-ribbon'
 
 const sans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-sans' })
 const mono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variable: '--font-mono' })
@@ -38,7 +37,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body className="min-h-screen">
         <ClerkProvider appearance={clerkAppearance}>
-          <DottedRibbon />
           <Providers>
             <Nav />
             <main className="relative z-10 mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6">{children}</main>

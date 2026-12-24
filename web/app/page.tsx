@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { DottedRibbon } from '@/components/dotted-ribbon'
 import {
   AffinityGrids,
   FailoverStream,
@@ -79,8 +80,10 @@ export default function Landing() {
   return (
     <div className="space-y-28 sm:space-y-40">
       {/* hero */}
-      <section className="pt-12 sm:pt-20">
-        <div className="mx-auto max-w-3xl text-center">
+      <section className="relative pt-12 sm:pt-20">
+        {/* the ribbon lives only here, full bleed behind the hero copy */}
+        <DottedRibbon className="absolute -top-6 left-1/2 h-[640px] w-screen -translate-x-1/2 [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" />
+        <div className="relative mx-auto max-w-3xl text-center">
           <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
             One OpenAI endpoint for all your <span className="text-route">GPU servers</span>
           </h1>
@@ -108,7 +111,7 @@ export default function Landing() {
             <InstallLine />
           </div>
         </div>
-        <div className="mt-16 sm:mt-20">
+        <div className="relative mt-16 sm:mt-20">
           <GatewayDiagram />
         </div>
       </section>

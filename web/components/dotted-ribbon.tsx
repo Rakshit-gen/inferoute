@@ -13,7 +13,7 @@ const FRONT = [38, 38, 36] // near black, near side
  * its length, so dots on the near side grow and brighten, far side fades.
  * Canvas 2D, one rAF loop, still frame under prefers-reduced-motion.
  */
-export function DottedRibbon() {
+export function DottedRibbon({ className = '' }: { className?: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
@@ -27,20 +27,21 @@ export function DottedRibbon() {
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      w = innerWidth
-      h = innerHeight
+      w = cv.clientWidth
+      h = cv.clientHeight
       cv.width = Math.round(w * dpr)
       cv.height = Math.round(h * dpr)
       g.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
     resize()
     addEventListener('resize', resize)
-    // Full strength behind the hero, then recede so tables and copy further down stay readable.
-    const dim = () => {
-      cv.style.opacity = String(1 - 0.72 * Math.min(1, scrollY / (innerHeight * 0.8)))
-    }
-    dim()
-    addEventListener('scroll', dim, { passive: true })
+    // Only animate while the hero is on screen.
+    let visible = true
+    const io = new IntersectionObserver(([en]) => {
+      visible = en.isIntersecting
+      if (visible && !reduce && !raf) raf = requestAnimationFrame(frame)
+    })
+    io.observe(cv)
 
     const draw = (t: number) => {
       g.clearRect(0, 0, w, h)
@@ -70,16 +71,16 @@ export function DottedRibbon() {
     const t0 = performance.now()
     const frame = (now: number) => {
       draw((now - t0) / 1000)
-      if (!reduce) raf = requestAnimationFrame(frame)
+      raf = !reduce && visible ? requestAnimationFrame(frame) : 0
     }
     raf = requestAnimationFrame(frame)
 
     return () => {
       cancelAnimationFrame(raf)
       removeEventListener('resize', resize)
-      removeEventListener('scroll', dim)
+      io.disconnect()
     }
   }, [])
 
-  return <canvas ref={ref} aria-hidden className="pointer-events-none fixed inset-0 z-0 h-full w-full" />
+  return <canvas ref={ref} aria-hidden className={`pointer-events-none ${className}`} />
 }
