@@ -320,22 +320,21 @@ export default function Docs() {
       <H2 id="what-is-it">What inferoute is</H2>
       <P>
         inferoute is a gateway that sits in front of one or more large language model servers and
-        makes them look like a single, reliable endpoint. Your application talks to inferoute using
+        makes them look like one endpoint. Your application talks to inferoute using
         the ordinary OpenAI chat-completions API. inferoute decides which server actually handles each
         request, retries elsewhere when one fails, enforces per-caller rate limits, and can answer
         repeat questions from a cache without touching a model at all.
       </P>
       <P>
         It is one small Go binary (<Code>inferouted</Code>) with one JSON config file. It stores
-        nothing on disk, holds no database of its own, and adds a few milliseconds to a request. You
+        nothing on disk, holds no database of its own, and adds under a millisecond to a request. You
         run it next to your inference servers and point your clients at it instead of at them.
       </P>
 
       <H2 id="the-problem">The problem it solves</H2>
       <P>
-        Running a language model is now the easy part: vLLM, SGLang, llama.cpp, and Ollama all do it
-        well. The awkward part is everything around the model once more than one team, or more than
-        one GPU, is involved:
+        vLLM, SGLang, llama.cpp and Ollama run the model. Once more than one team or more than one
+        GPU is involved, you also need:
       </P>
       <ul className="mt-3 space-y-2 text-sm text-ink-dim">
         <li>
@@ -362,14 +361,14 @@ export default function Docs() {
         </li>
       </ul>
       <P>
-        inferoute is that layer, and only that layer. It does not run models, fine-tune them, or
+        inferoute does those things. It does not run models, fine-tune them, or
         store your conversations.
       </P>
 
       <H2 id="lifecycle">What happens to a request</H2>
       <P>
-        Every call to <Code>POST /v1/chat/completions</Code> goes through the same sequence. This is
-        the actual order of operations in the code, not a simplification.
+        Every call to <Code>POST /v1/chat/completions</Code> goes through the same sequence, in the
+        order the code runs it.
       </P>
       <ol className="mt-4 space-y-4">
         {[

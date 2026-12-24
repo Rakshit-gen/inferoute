@@ -105,7 +105,7 @@ export default function Playground() {
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight">Playground</h1>
         <p className="text-sm text-ink-dim">
-          Send one completion through your active gateway and see exactly how it was routed.
+          Send one completion through your active gateway and see how it was routed.
         </p>
       </div>
 

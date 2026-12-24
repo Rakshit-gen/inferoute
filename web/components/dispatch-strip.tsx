@@ -65,7 +65,7 @@ export function DispatchStrip({
         <Wire />
         <Node label="cache" sub={cache ? 'semantic · NuclaDB' : 'off'} tone={cache ? 'cache' : 'dim'} />
         <Wire />
-        <Node label="round-robin" sub={`${backends.length || '—'} backend${backends.length === 1 ? '' : 's'}`} />
+        <Node label="round-robin" sub={`${backends.length || '-'} backend${backends.length === 1 ? '' : 's'}`} />
         <Wire active />
         <Node label={dest} sub="healthy" tone="route" />
       </div>
@@ -102,7 +102,7 @@ export function DispatchTrace({
           <Wire active={ok} />
           <Node label="round-robin" sub="picked next healthy" tone={ok ? 'idle' : 'dim'} />
           <Wire active={ok} />
-          <Node label={servedBy ?? '—'} sub={ms(latencyMs)} tone={ok ? 'route' : 'dim'} />
+          <Node label={servedBy ?? '-'} sub={ms(latencyMs)} tone={ok ? 'route' : 'dim'} />
         </>
       )}
     </div>

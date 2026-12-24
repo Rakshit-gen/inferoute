@@ -21,7 +21,7 @@ html {
 }
 
 body {
-  /* transparent so the fixed HexField canvas behind it shows through */
+  /* transparent so the fixed DottedRibbon canvas behind it shows through */
   color: var(--ink);
   font-family: var(--font-sans), system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -32,7 +32,7 @@ body {
     @apply rounded border border-line bg-panel;
   }
   .eyebrow {
-    font-family: var(--font-display), monospace;
+    font-family: var(--font-mono), monospace;
     @apply text-[0.68rem] uppercase tracking-[0.22em] text-ink-dim;
   }
   .mono-num {
@@ -64,48 +64,45 @@ body {
   box-shadow: 0 0 10px 2px color-mix(in srgb, var(--route) 70%, transparent);
 }
 
-/* Load-in: hero elements rise into place, staggered by --d. */
-@keyframes rise {
+/* Streaming span in the request trace: chunks moving through the bar. */
+@keyframes stream-ticks {
+  to {
+    background-position: 24px 0;
+  }
+}
+.stream-ticks {
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0 10px,
+    color-mix(in srgb, var(--void) 45%, transparent) 10px 12px
+  );
+  animation: stream-ticks 0.6s linear infinite;
+}
+
+/* Gateway diagram: a slow dash shows which way requests travel. */
+@keyframes flow {
+  to {
+    stroke-dashoffset: -40;
+  }
+}
+.flow {
+  stroke-dasharray: 6 34;
+  animation: flow 2.1s linear infinite;
+}
+
+/* Install tabs: new code slides in from the right. */
+@keyframes tab-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateX(6px);
   }
   to {
     opacity: 1;
     transform: none;
   }
 }
-.rise {
-  animation: rise 0.6s cubic-bezier(0.2, 0.6, 0.2, 1) both;
-  animation-delay: var(--d, 0s);
-}
-
-/* Scroll-reveal: hidden until .is-in, then it settles. --d staggers. */
-.reveal {
-  opacity: 0;
-  transform: translateY(16px);
-  transition:
-    opacity 0.55s ease-out,
-    transform 0.55s ease-out;
-  transition-delay: var(--d, 0s);
-}
-.reveal.is-in {
-  opacity: 1;
-  transform: none;
-}
-
-/* Children that stagger in once their <Reveal> ancestor enters view. */
-.reveal .r-item {
-  opacity: 0;
-  transform: translateY(14px);
-  transition:
-    opacity 0.5s ease-out,
-    transform 0.5s ease-out;
-  transition-delay: var(--d, 0s);
-}
-.reveal.is-in .r-item {
-  opacity: 1;
-  transform: none;
+.tab-in {
+  animation: tab-in 0.25s ease-out both;
 }
 
 /* The lime headline phrase: a hairline that draws itself under the words. */
@@ -133,17 +130,19 @@ body {
   .animate-led-pulse,
   .animate-pip,
   .dispatch-pip,
-  .rise,
+  .flow,
+  .stream-ticks,
+  .tab-in,
   .underline-draw::after {
     animation: none !important;
   }
-  .rise,
-  .reveal,
-  .reveal .r-item {
-    opacity: 1 !important;
-    transform: none !important;
-    transition: none !important;
-  }
+}
+
+main p code {
+  font-family: var(--font-mono), monospace;
+  font-size: 0.9em;
+  color: var(--ink);
+  white-space: nowrap;
 }
 
 ::selection {

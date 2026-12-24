@@ -1,288 +1,304 @@
 import Link from 'next/link'
-import { DispatchSim } from '@/components/dispatch-sim'
-import { Reveal } from '@/components/reveal'
-import { Logo } from '@/components/logo'
+import {
+  AffinityGrids,
+  GatewayDiagram,
+  InstallLine,
+  InstallTabs,
+  Panel,
+  RequestTrace,
+  SlowBackendChart,
+} from '@/components/landing'
 
 const GITHUB = 'https://github.com/Rakshit-gen/inferoute'
 
-const flow = [
-  {
-    n: '01',
-    k: 'route',
-    title: 'Ingress',
-    body: 'A caller sends an OpenAI-shaped POST /v1/chat/completions. inferoute reads the model field from the body. Nothing else about the request needs to change.',
-  },
-  {
-    n: '02',
-    k: 'warn',
-    title: 'Rate limit',
-    body: 'A token bucket keyed on the API key (or client IP) decides whether this request gets through. In-process by default; back it with Redis to share one budget across a fleet.',
-  },
-  {
-    n: '03',
-    k: 'cache',
-    title: 'Semantic cache',
-    body: 'If caching is on, the prompt is embedded and looked up in NuclaDB. A close-enough match is served straight from cache (a streamed response is replayed chunk for chunk).',
-  },
-  {
-    n: '04',
-    k: 'route',
-    title: 'Route + failover',
-    body: 'On a miss, inferoute load-balances across the healthy backends registered for that model (round-robin, least-pending, or weighted). A connection error or 5xx moves to the next one; health checks keep the pool current.',
-  },
-  {
-    n: '05',
-    k: 'route',
-    title: 'Stream back',
-    body: 'The upstream response is flushed to the caller as it arrives, never buffered, with X-Inferoute-Backend and X-Inferoute-Cache headers describing how it was handled.',
-  },
+const needs = [
+  { k: 'You run more than one GPU server', v: 'Your apps call one endpoint. inferoute spreads the work across every server running the model.' },
+  { k: 'A server goes down', v: 'Requests move to a healthy one before your users see an error, and never run twice.' },
+  { k: 'Long chats get slow', v: 'Each conversation goes back to the server that already has it cached, so follow-up turns start faster.' },
+  { k: 'Several teams share one cluster', v: 'Give each team a key with its own rate limit, token budget and allowed models.' },
 ]
 
-const capabilities = [
-  {
-    k: 'route',
-    title: 'Routing + failover',
-    body: 'Round-robin across healthy backends per model, automatic retry on the next one on error.',
-  },
-  {
-    k: 'route',
-    title: 'Streaming passthrough',
-    body: 'SSE responses are forwarded chunk by chunk as the backend produces them.',
-  },
-  {
-    k: 'route',
-    title: 'Per-key rate limiting',
-    body: 'Token bucket on the API key or IP. In-process, or Redis-backed for a shared limit.',
-  },
-  {
-    k: 'cache',
-    title: 'Semantic cache',
-    body: 'Prompts are embedded and matched in NuclaDB; close matches skip the backend entirely.',
-  },
-  {
-    k: 'route',
-    title: 'Config hot-reload',
-    body: 'SIGHUP reloads backends, model aliases, keys, and limits without dropping in-flight requests.',
-  },
-  {
-    k: 'cache',
-    title: 'Prometheus metrics',
-    body: 'Volume and latency by model and backend, cache hit / miss / error, on /metrics.',
-  },
-  {
-    k: 'route',
-    title: 'API-key allowlist',
-    body: 'Optional: gate /v1/chat/completions behind a set of keys, constant-time compared.',
-  },
-  {
-    k: 'cache',
-    title: 'Model aliases',
-    body: 'Map a friendly name (gpt-4o) onto whatever a backend actually serves (llama3:70b).',
-  },
+// What the gateway does with each upstream outcome. From internal/proxy and the 0.4.0 changelog.
+const outcomes = [
+  { code: 'connection refused', then: 'retried on another backend', retry: true },
+  { code: '429 · 503', then: 'retried on another backend', retry: true },
+  { code: '521 522 523 530', then: 'retried, caller gets a JSON 502 instead of a CDN error page', retry: true },
+  { code: '502 · 524', then: 'returned as is: the backend may already be generating', retry: false },
+  { code: '504 · timeout', then: 'returned, and the backend is charged the full timeout', retry: false },
 ]
 
-const backends = ['Ollama', 'vLLM', 'OpenAI', 'Anthropic', 'LM Studio', 'text-generation-inference', 'llama.cpp', 'Together']
+const overhead = [
+  { row: 'Direct to backend', rps: '~140,000', p50: '0.4', p99: '1.6' },
+  { row: 'Through inferoute', rps: '~65,000', p50: '0.9', p99: '2.9', us: true },
+  { row: '+ API-key auth', rps: '~62,000', p50: '0.9', p99: '2.9' },
+  { row: '+ rate limit, in-process', rps: '~64,000', p50: '0.9', p99: '2.9' },
+  { row: '+ rate limit, Redis', rps: '~35,000', p50: '1.9', p99: '3.3' },
+]
+
+const ops = [
+  { k: '/metrics', v: 'Prometheus: time to first byte, gap between stream chunks, output tokens per second, per backend.' },
+  { k: 'OTLP', v: 'OpenTelemetry traces. Each backend attempt is a span, and the backend gets a traceparent for it.' },
+  { k: 'SIGHUP', v: 'Reloads the config. A broken file is refused and the running one keeps serving.' },
+  { k: 'SIGTERM', v: 'Drain delay, then waits for open streams to finish.' },
+  { k: '/admin/', v: 'Drain a backend before a restart, reload, and see every backend’s state.' },
+  { k: '-check', v: 'Validates a config file before you deploy it.' },
+]
 
 const faq = [
   {
-    q: 'Does my client code change?',
-    a: 'Only the base URL. inferoute speaks the OpenAI chat-completions API, so any OpenAI SDK works by pointing it at the gateway.',
+    q: 'Which inference servers does it work with?',
+    a: 'Anything that speaks the OpenAI API, including vLLM, SGLang, llama.cpp and Ollama.',
   },
   {
-    q: 'What is the cache matching on?',
-    a: 'Embedding distance between prompts, checked against NuclaDB. You set the max distance; anything closer is treated as a hit. Caching is off until you enable it.',
+    q: 'Is it a hosted service?',
+    a: 'No. It is one Go binary you run next to your servers, configured by one JSON file. MIT licensed.',
   },
   {
-    q: 'How does it hold state?',
-    a: 'It does not. inferouted is a single stateless binary reading one JSON config. Rate-limit and cache state can live in Redis / NuclaDB if you want them shared.',
+    q: 'Can I try it without a GPU?',
+    a: 'Yes. scripts/local-stack.sh starts the gateway in front of two mock backends that stream replies back.',
   },
   {
-    q: 'Is it multi-tenant?',
-    a: 'The gateway itself is single-tenant. This dashboard adds per-account isolation: you register your own gateway connections and only ever see your own traffic.',
+    q: 'Does it slow responses down?',
+    a: 'About 0.5 ms at p50. Streams are passed through chunk by chunk, never buffered.',
   },
 ]
 
-function dot(k: string) {
-  return k === 'cache' ? 'var(--cache)' : k === 'warn' ? 'var(--warn)' : 'var(--route)'
+function Head({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <div className="max-w-xl">
+      <h2 className="font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.02em] sm:text-[2.4rem]">{title}</h2>
+      {children && <div className="mt-4 space-y-3 leading-relaxed text-ink-dim">{children}</div>}
+    </div>
+  )
 }
+
+const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-start lg:gap-14'
 
 export default function Landing() {
   return (
-    <div className="space-y-14 sm:space-y-20">
-      <section className="pt-6 sm:pt-8">
-        <Logo className="rise h-10 w-10 text-ink sm:h-11 sm:w-11" />
-        <p className="eyebrow rise mt-5" style={{ '--d': '0.06s' } as React.CSSProperties}>
-          OpenAI-compatible inference gateway
-        </p>
-        <h1
-          className="rise mt-3 font-display text-[1.7rem] font-bold leading-[1.15] tracking-tight sm:text-5xl sm:leading-[1.1]"
-          style={{ '--d': '0.12s' } as React.CSSProperties}
-        >
-          Route, cache, and rate-limit
-          <br className="hidden sm:inline" />{' '}
-          <span className="underline-draw relative inline-block text-route">your inference backends</span>
-        </h1>
-        <p
-          className="rise mt-4 max-w-xl text-ink-dim"
-          style={{ '--d': '0.18s' } as React.CSSProperties}
-        >
-          inferoute sits in front of your Ollama, vLLM, or hosted LLM endpoints and
-          load-balances across them, health-checks them, fails over on error, and
-          semantically caches responses. One binary, one JSON config.
-        </p>
-        <div
-          className="rise mt-6 flex flex-wrap gap-3"
-          style={{ '--d': '0.24s' } as React.CSSProperties}
-        >
-          <Link
-            href="/dashboard"
-            className="rounded bg-route px-4 py-2 font-display text-sm font-semibold text-void transition-transform hover:-translate-y-0.5"
-          >
-            Open dashboard
-          </Link>
-          <Link
-            href="/docs"
-            className="rounded border border-line px-4 py-2 font-display text-sm font-semibold text-ink transition-colors hover:border-ink-dim"
-          >
-            Read the docs
-          </Link>
-          <a
-            href={GITHUB}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded border border-line px-4 py-2 font-display text-sm font-semibold text-ink-dim transition-colors hover:border-ink-dim hover:text-ink"
-          >
-            GitHub ↗
-          </a>
+    <div className="space-y-28 sm:space-y-40">
+      {/* hero */}
+      <section className="pt-12 sm:pt-20">
+        <div className="mx-auto max-w-3xl text-center">
+          <h1 className="font-display text-[2.3rem] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[4rem]">
+            One OpenAI endpoint for all your <span className="text-route">GPU servers</span>
+          </h1>
+          <p className="mx-auto mt-6 max-w-xl text-[17px] leading-relaxed text-ink-dim sm:text-lg">
+            inferoute is an open source gateway for self-hosted models. Point your apps at it, and it sends every request to
+            a healthy server, retries the ones that fail, and keeps long chats fast.
+          </p>
+          <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+            <a
+              href="#install"
+              className="rounded bg-route px-5 py-2.5 text-sm font-semibold text-void transition-colors hover:bg-[#d4f76e]"
+            >
+              Get started
+            </a>
+            <a
+              href={GITHUB}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded border border-line px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-ink-dim"
+            >
+              View on GitHub
+            </a>
+          </div>
+          <div className="mt-6 flex justify-center">
+            <InstallLine />
+          </div>
+        </div>
+        <div className="mt-16 sm:mt-20">
+          <GatewayDiagram />
         </div>
       </section>
 
-      <Reveal>
-        <DispatchSim />
-        <p className="mt-2 text-xs text-ink-dim">
-          Drive the load, toggle cache and the rate limit, knock backends offline. The
-          pipeline responds the way the real gateway would.
-        </p>
-      </Reveal>
-
-      <Reveal>
-        <h2 className="eyebrow mb-6">what happens to a request</h2>
-        <ol className="space-y-1">
-          {flow.map((s, i) => (
-            <li
-              key={s.n}
-              className="r-item group flex gap-4 rounded px-2 py-2 transition-colors hover:bg-panel/50"
-              style={{ '--d': `${i * 0.06}s` } as React.CSSProperties}
-            >
-              <span className="mono-num shrink-0 pt-0.5 text-sm text-ink-dim">{s.n}</span>
-              <div className="border-l border-line pl-4 transition-colors group-hover:border-ink-dim">
-                <div className="flex items-center gap-2">
-                  <span className="led" style={{ background: dot(s.k) }} />
-                  <h3 className="font-display text-sm font-semibold">{s.title}</h3>
-                </div>
-                <p className="mt-1 max-w-2xl text-sm text-ink-dim">{s.body}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </Reveal>
-
-      <Reveal>
-        <h2 className="eyebrow mb-4">what it does</h2>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {capabilities.map((c, i) => (
-            <div
-              key={c.title}
-              className="r-item panel p-4 transition-transform duration-200 hover:-translate-y-0.5 hover:border-ink-dim"
-              style={{ '--d': `${0.03 * i}s` } as React.CSSProperties}
-            >
-              <div className="flex items-center gap-2">
-                <span className="led" style={{ background: dot(c.k) }} />
-                <h3 className="font-display text-sm font-semibold">{c.title}</h3>
-              </div>
-              <p className="mt-2 text-sm text-ink-dim">{c.body}</p>
-            </div>
-          ))}
-        </div>
-      </Reveal>
-
-      <Reveal>
-        <h2 className="eyebrow mb-4">put it in front of anything that speaks the API</h2>
-        <div className="flex flex-wrap gap-2">
-          {backends.map((b, i) => (
-            <span
-              key={b}
-              className="r-item rounded border border-line bg-panel px-2.5 py-1 font-mono text-xs text-ink-dim transition-colors hover:border-ink-dim hover:text-ink"
-              style={{ '--d': `${0.03 * i}s` } as React.CSSProperties}
-            >
-              {b}
-            </span>
-          ))}
-        </div>
-      </Reveal>
-
-      <Reveal className="grid gap-6 lg:grid-cols-2">
-        <div>
-          <h2 className="eyebrow mb-4">config</h2>
-          <pre className="panel overflow-x-auto p-4 font-mono text-xs leading-relaxed text-ink-dim">
-{`{
-  "listen_addr": ":8081",
-  "backends": [
-    { "name": "ollama-a", "url": "http://10.0.0.11:11434",
-      "models": ["llama3", "mistral"] },
-    { "name": "vllm-c", "url": "http://10.0.0.20:8000",
-      "models": ["llama3:70b"] }
-  ],
-  "model_aliases": { "gpt-4o": "llama3:70b" },
-  "rate_limit": { "enabled": true, "requests_per_second": 20, "burst": 40 },
-  "cache": { "enabled": true, "max_distance": 0.15 },
-  "api_keys": ["sk-team-1"]
-}`}
-          </pre>
-        </div>
-        <div>
-          <h2 className="eyebrow mb-4">quickstart</h2>
-          <pre className="panel overflow-x-auto p-4 font-mono text-xs leading-relaxed text-ink-dim">
-{`# install, grab the sample config, run
-curl -fsSL https://raw.githubusercontent.com/Rakshit-gen/inferoute/main/install.sh | sh
-curl -O https://raw.githubusercontent.com/Rakshit-gen/inferoute/main/config.example.json
-inferouted -config config.example.json
-
-# send it a request
-curl localhost:8081/v1/chat/completions \\
-  -d '{"model":"llama3","messages":[{"role":"user","content":"hi"}]}'`}
-          </pre>
-          <p className="mt-2 text-xs text-ink-dim">
-            Then add it as a connection on the{' '}
-            <Link href="/connections" className="text-ink hover:text-route">
-              Connections
-            </Link>{' '}
-            page to watch it live here.
-          </p>
-        </div>
-      </Reveal>
-
-      <Reveal>
-        <h2 className="eyebrow mb-4">questions</h2>
-        <dl className="grid gap-4 sm:grid-cols-2">
-          {faq.map((f, i) => (
-            <div
-              key={f.q}
-              className="r-item panel p-4 transition-transform duration-200 hover:-translate-y-0.5 hover:border-ink-dim"
-              style={{ '--d': `${0.04 * i}s` } as React.CSSProperties}
-            >
-              <dt className="font-display text-sm font-semibold text-ink">{f.q}</dt>
-              <dd className="mt-1.5 text-sm text-ink-dim">{f.a}</dd>
+      {/* who it is for */}
+      <section>
+        <Head title="Use it when" />
+        <dl className="mt-10 grid gap-x-14 sm:grid-cols-2">
+          {needs.map((n) => (
+            <div key={n.k} className="border-t border-line py-5">
+              <dt className="font-medium text-ink">{n.k}</dt>
+              <dd className="mt-1.5 text-sm leading-relaxed text-ink-dim">{n.v}</dd>
             </div>
           ))}
         </dl>
-      </Reveal>
+      </section>
 
-      <footer className="border-t border-line pt-6 text-xs text-ink-dim">
-        inferoute ·{' '}
-        <a href={GITHUB} className="hover:text-ink">
-          github.com/Rakshit-gen/inferoute
-        </a>
+      {/* drop-in */}
+      <section className={split}>
+        <Head title="Change one line in your code">
+          <p>
+            Your servers already speak the OpenAI API, and so does inferoute. Point any OpenAI SDK at the gateway and the
+            rest of your code stays the same.
+          </p>
+        </Head>
+        <Panel title="app.py" meta="Python · OpenAI SDK">
+          <pre className="overflow-x-auto font-mono text-[12.5px] leading-relaxed text-ink-dim">
+            <span className="text-ink">from</span> openai <span className="text-ink">import</span> OpenAI{'\n\n'}
+            client = OpenAI({'\n'}
+            {'    '}
+            <span className="text-route">base_url=&quot;http://inferoute:8081/v1&quot;</span>,{'\n'}
+            {'    '}api_key=INFEROUTE_KEY,{'\n'}){'\n\n'}
+            client.chat.completions.create(model=<span className="text-ink">&quot;llama3&quot;</span>, ...)
+          </pre>
+        </Panel>
+      </section>
+
+      <RequestTrace
+        heading={
+          <Head title="What happens to one request">
+            <p>A chat request for llama3, from the moment it arrives to the last streamed word.</p>
+          </Head>
+        }
+      />
+
+      <section className={split}>
+        <Head title="Follow-up turns go back to the server that remembers them">
+          <p>
+            Every chat turn resends the whole conversation. The server that answered the last turn still has it cached, so
+            inferoute sends the next turn there, unless that server is much busier than the rest.
+          </p>
+          <p>With three gateway replicas, 94 to 97% of follow-ups still found the right server, against 33% by chance.</p>
+        </Head>
+        <AffinityGrids />
+      </section>
+
+      <section className={split}>
+        <Head title="A slow server quietly gets less work">
+          <p>
+            A server sharing its GPU with another job doesn’t fail a health check. It just gets slow. inferoute tracks how
+            long each one takes to start answering and sends less traffic to the slow one.
+          </p>
+        </Head>
+        <SlowBackendChart />
+      </section>
+
+      <section className={split}>
+        <Head title="Retries that never charge you twice">
+          <p>
+            A retry is only safe if the first server never started on the request. Once it might have, the request stays
+            put, because generating the answer twice means paying for it twice.
+          </p>
+          <p>In a test that killed one of two servers mid-run, 0 of about 700,000 requests failed.</p>
+        </Head>
+        <Panel title="what inferoute does with each failure" meta="retried / returned">
+          <ul className="font-mono text-[12.5px]">
+            {outcomes.map((o) => (
+              <li key={o.code} className="flex items-baseline gap-4 border-t border-line py-2.5 first:border-t-0 first:pt-0 last:pb-0">
+                <span className={`w-36 shrink-0 ${o.retry ? 'text-route' : 'text-ink'}`}>{o.code}</span>
+                <span className="text-ink-dim">{o.then}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      </section>
+
+      <section className={split}>
+        <Head title="Under a millisecond in the middle">
+          <p>
+            The gateway adds about 0.5 ms at p50 and 1.2 ms at p99. A model takes hundreds of milliseconds to answer, so
+            you won’t notice it.
+          </p>
+        </Head>
+        <Panel title="gateway overhead" meta="64 connections · medians of 3 runs" flush>
+          <table className="w-full font-mono text-[12.5px]">
+            <thead>
+              <tr className="text-left text-[11px] text-ink-dim">
+                <th className="px-4 py-3 font-normal sm:px-5" />
+                <th className="py-3 text-right font-normal">req/s</th>
+                <th className="py-3 text-right font-normal">p50 ms</th>
+                <th className="py-3 pr-4 text-right font-normal sm:pr-5">p99 ms</th>
+              </tr>
+            </thead>
+            <tbody>
+              {overhead.map((r) => (
+                <tr key={r.row} className={`border-t border-line ${r.us ? 'text-route' : 'text-ink-dim'}`}>
+                  <td className={`px-4 py-3 sm:px-5 ${r.us ? '' : 'text-ink'}`}>{r.row}</td>
+                  <td className="py-3 text-right tabular-nums">{r.rps}</td>
+                  <td className="py-3 text-right tabular-nums">{r.p50}</td>
+                  <td className="py-3 pr-4 text-right tabular-nums sm:pr-5">{r.p99}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Panel>
+      </section>
+
+      <section className={split}>
+        <Head title="A budget for every team">
+          <p>
+            Each API key gets its own rate limit, token budget, concurrency cap, allowed models and priority. The batch job
+            waits behind people, and an intern key stays on the small model.
+          </p>
+          <p>Limits can be shared across gateway replicas through Redis.</p>
+        </Head>
+        <Panel title="config.json" meta="api_keys">
+          <pre className="overflow-x-auto font-mono text-[12.5px] leading-relaxed text-ink-dim">
+{`"api_keys": [
+  {
+    "key": "\${BATCH_KEY}",
+    "name": "batch",
+    "models": ["llama3"],
+    "rate_limit": { "requests_per_second": 2, "burst": 4 },
+    "budget_tokens": 5000000,
+    "max_concurrent": 16
+  }
+]`}
+          </pre>
+        </Panel>
+      </section>
+
+      <section>
+        <Head title="Ready for production" />
+        <dl className="mt-10 grid gap-x-14 sm:grid-cols-2">
+          {ops.map((o) => (
+            <div key={o.k} className="flex gap-5 border-t border-line py-4">
+              <dt className="w-20 shrink-0 font-mono text-[13px] text-ink">{o.k}</dt>
+              <dd className="text-sm leading-relaxed text-ink-dim">{o.v}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section className={split}>
+        <Head title="Questions" />
+        <dl>
+          {faq.map((f) => (
+            <div key={f.q} className="border-t border-line py-5">
+              <dt className="font-medium text-ink">{f.q}</dt>
+              <dd className="mt-1.5 text-sm leading-relaxed text-ink-dim">{f.a}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section id="install" className={`${split} scroll-mt-20`}>
+        <Head title="Install">
+          <p>
+            Then add the gateway on{' '}
+            <Link href="/connections" className="text-ink underline decoration-line underline-offset-4 hover:decoration-route">
+              Connections
+            </Link>{' '}
+            to watch its servers, traffic and cache hits from this dashboard.
+          </p>
+        </Head>
+        <InstallTabs />
+      </section>
+
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-6 font-mono text-xs text-ink-dim">
+        <span>inferoute v0.4.0 · MIT</span>
+        <span className="flex gap-5">
+          <Link href="/docs" className="hover:text-ink">
+            docs
+          </Link>
+          <a href={`${GITHUB}/blob/main/CHANGELOG.md`} className="hover:text-ink">
+            changelog
+          </a>
+          <a href={GITHUB} className="hover:text-ink">
+            github
+          </a>
+        </span>
       </footer>
     </div>
   )

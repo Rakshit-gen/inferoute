@@ -43,19 +43,19 @@ export function CachePanel({ metrics }: { metrics?: MetricsView }) {
       <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
         <div>
           <dt className="text-[0.65rem] text-ink-dim">hit</dt>
-          <dd className="mono-num text-lg text-cache">{c ? num(c.hit) : '—'}</dd>
+          <dd className="mono-num text-lg text-cache">{c ? num(c.hit) : '-'}</dd>
         </div>
         <div>
           <dt className="text-[0.65rem] text-ink-dim">miss</dt>
-          <dd className="mono-num text-lg text-ink">{c ? num(c.miss) : '—'}</dd>
+          <dd className="mono-num text-lg text-ink">{c ? num(c.miss) : '-'}</dd>
         </div>
         <div>
           <dt className="text-[0.65rem] text-ink-dim">error</dt>
-          <dd className="mono-num text-lg text-alert">{c ? num(c.error) : '—'}</dd>
+          <dd className="mono-num text-lg text-alert">{c ? num(c.error) : '-'}</dd>
         </div>
       </dl>
       <p className="mono-num mt-2 text-center text-xs text-ink-dim">
-        {c ? pct(c.hitRate) : '—'} hit rate
+        {c ? pct(c.hitRate) : '-'} hit rate
       </p>
     </section>
   )

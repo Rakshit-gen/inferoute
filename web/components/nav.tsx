@@ -90,7 +90,7 @@ export function Nav() {
         <div className="ml-auto flex items-center gap-3 text-xs text-ink-dim sm:gap-4">
           {isSignedIn && onLivePage && (
             <span className="mono-num hidden sm:inline">
-              {rate === null ? '—' : rate.toFixed(rate < 10 ? 1 : 0)} req/s
+              {rate === null ? '-' : rate.toFixed(rate < 10 ? 1 : 0)} req/s
             </span>
           )}
           <a href={GITHUB} target="_blank" rel="noreferrer" className="hidden hover:text-ink sm:inline">

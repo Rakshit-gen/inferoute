@@ -40,21 +40,21 @@ export function Traffic({
   return (
     <section className="space-y-3">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile label="requests" value={view ? num(view.totalRequests) : '—'} hint="since start" />
+        <Tile label="requests" value={view ? num(view.totalRequests) : '-'} hint="since start" />
         <Tile
           label="error rate"
-          value={view ? pct(view.errorRate) : '—'}
+          value={view ? pct(view.errorRate) : '-'}
           tone={view && view.errorRate > 0.05 ? 'var(--alert)' : undefined}
           hint="4xx + 5xx"
         />
         <Tile
           label="p99 latency"
-          value={view?.latency ? ms(view.latency.p99) : '—'}
+          value={view?.latency ? ms(view.latency.p99) : '-'}
           hint={view?.latency ? `p50 ${ms(view.latency.p50)}` : 'no samples'}
         />
         <Tile
           label="cache hit rate"
-          value={view ? pct(view.cache.hitRate) : '—'}
+          value={view ? pct(view.cache.hitRate) : '-'}
           tone="var(--cache)"
           hint={view ? `${num(view.cache.hit)} hit / ${num(view.cache.miss)} miss` : undefined}
         />

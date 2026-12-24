@@ -17,7 +17,7 @@ const config: Config = {
         warn: 'var(--warn)',
       },
       fontFamily: {
-        display: ['var(--font-display)', 'ui-monospace', 'monospace'],
+        display: ['var(--font-sans)', 'system-ui', 'sans-serif'],
         sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
         mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
       },
