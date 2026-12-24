@@ -275,7 +275,7 @@ const pa = (c: number) => (c * 3 + 1) % 4
 function TurnGrid({ seen, pick }: { seen: boolean; pick: (c: number, t: number) => number }) {
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center gap-1.5 font-mono text-[11px] text-ink-dim">
+      <div className="flex items-center gap-1.5 text-[12px] text-ink-dim">
         <span className="w-11 shrink-0" />
         {Array.from({ length: TURNS }, (_, t) => (
           <span key={t} className="flex-1 text-center">
@@ -285,7 +285,7 @@ function TurnGrid({ seen, pick }: { seen: boolean; pick: (c: number, t: number) 
       </div>
       {Array.from({ length: CONVS }, (_, c) => (
         <div key={c} className="flex items-center gap-1.5">
-          <span className="w-11 shrink-0 font-mono text-[12px] text-ink-dim">conv {c + 1}</span>
+          <span className="w-12 shrink-0 text-[12.5px] text-ink-dim">conv {c + 1}</span>
           {Array.from({ length: TURNS }, (_, t) => {
             const b = pick(c, t)
             const hit = t > 0 && pick(c, t - 1) === b
@@ -327,7 +327,7 @@ export function AffinityGrids() {
           <TurnGrid seen={seen} pick={(c) => pa(c)} />
         </Panel>
       </div>
-      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] text-ink-dim">
+      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-dim">
         <span className="inline-flex items-center gap-2">
           <span className="h-3 w-3 rounded-[2px] bg-route" /> turn went back to the backend that has its prefix cached
         </span>
