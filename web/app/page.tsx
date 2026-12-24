@@ -250,7 +250,7 @@ export default function Landing() {
             each second.
           </p>
         </Head>
-        <div className="relative mt-16">
+        <div className="dotgrid relative mt-16">
           <Note arrow="down" className="-top-12 left-[30%]">
             vllm-b killed here
           </Note>

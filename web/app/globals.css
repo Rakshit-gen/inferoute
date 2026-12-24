@@ -130,6 +130,18 @@ body {
   }
 }
 
+/* Faint dot grid behind one chart, fading out at the edges. */
+.dotgrid::before {
+  content: '';
+  position: absolute;
+  inset: -3rem -2rem;
+  z-index: -1;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--ink) 18%, transparent) 1px, transparent 1.2px);
+  background-size: 16px 16px;
+  mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
+  pointer-events: none;
+}
+
 /* Dither fill: a dot screen in ink. Used for bars that are not the answer. */
 .dither {
   background-image: radial-gradient(circle, var(--ink) 0.8px, transparent 1.1px);
