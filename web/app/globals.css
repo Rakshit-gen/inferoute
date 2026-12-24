@@ -320,3 +320,34 @@ body::after {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1.4 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   background-size: 160px 160px;
 }
+
+/* Reading progress on the homepage: a 2px ink line that fills left to right, the tip a small dot. */
+.scroll-progress {
+  --p: 0;
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 60;
+  height: 2px;
+  pointer-events: none;
+}
+.scroll-progress::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--ink);
+  transform: scaleX(var(--p));
+  transform-origin: left;
+}
+.scroll-progress > span {
+  position: absolute;
+  top: -2px;
+  left: calc(var(--p) * 100%);
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 999px;
+  background: var(--ink);
+  box-shadow: 0 0 0 3px rgb(10 10 10 / 0.08);
+  opacity: min(1, calc(var(--p) * 40));
+}
+

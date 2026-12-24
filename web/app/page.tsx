@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { DottedRibbon } from '@/components/dotted-ribbon'
+import { ScrollProgress } from '@/components/scroll-progress'
 import {
   AffinityGrids,
   BenchmarkSketches,
@@ -106,6 +107,7 @@ const split = 'grid gap-10 [&>*]:min-w-0 lg:grid-cols-[0.9fr_1.1fr] lg:items-sta
 export default function Landing() {
   return (
     <div>
+      <ScrollProgress />
       {/* hero */}
       <section className="relative pb-24 pt-12 sm:pb-32 sm:pt-20">
         {/* the ribbon lives only here, full bleed behind the hero copy */}
