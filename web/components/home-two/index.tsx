@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import Lenis from 'lenis'
 import MARKUP from './markup'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -21,6 +22,20 @@ function load(src: string) {
 // Homepage 2, as designed. The markup arrives pre-filled for a wide screen; this binds the design's logic to it.
 export function HomeTwo() {
   const box = useRef<HTMLDivElement>(null)
+
+  // Smooth, eased wheel scrolling on the homepage; in-page links glide too. Off with reduced motion.
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const lenis = new Lenis({ duration: 1.1, anchors: { offset: -72 } })
+    let raf = requestAnimationFrame(function tick(t) {
+      lenis.raf(t)
+      raf = requestAnimationFrame(tick)
+    })
+    return () => {
+      cancelAnimationFrame(raf)
+      lenis.destroy()
+    }
+  }, [])
 
   useEffect(() => {
     let L: any
