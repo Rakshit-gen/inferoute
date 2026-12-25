@@ -7,16 +7,26 @@ import MARKUP from './markup'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 // Loads a script once; the three files must run in order (three.js, the 3D scenes, the page logic).
+// One promise per file, so a second mount (React dev, coming back to /) waits for the same load
+// instead of running before the script has finished.
+const loads = new Map<string, Promise<void>>()
 function load(src: string) {
-  return new Promise<void>((ok, fail) => {
-    if (document.querySelector(`script[data-h2="${src}"]`)) return ok()
-    const s = document.createElement('script')
-    s.src = src
-    s.dataset.h2 = src
-    s.onload = () => ok()
-    s.onerror = fail
-    document.body.appendChild(s)
-  })
+  let p = loads.get(src)
+  if (!p) {
+    p = new Promise<void>((ok, fail) => {
+      const s = document.createElement('script')
+      s.src = src
+      s.onload = () => ok()
+      s.onerror = () => {
+        loads.delete(src)
+        s.remove()
+        fail(new Error('could not load ' + src))
+      }
+      document.body.appendChild(s)
+    })
+    loads.set(src, p)
+  }
+  return p
 }
 
 // Homepage 2, as designed. The markup arrives pre-filled for a wide screen; this binds the design's logic to it.
