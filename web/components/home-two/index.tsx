@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { forwardRef, memo, useEffect, useRef, type RefObject } from 'react'
 import Lenis from 'lenis'
 import { useAuth } from '@clerk/nextjs'
 import MARKUP from './markup'
@@ -30,16 +30,29 @@ function load(src: string) {
   return p
 }
 
-// Homepage 2, as designed. The markup arrives pre-filled for a wide screen; this binds the design's logic to it.
-export function HomeTwo() {
-  const box = useRef<HTMLDivElement>(null)
-  const { isSignedIn } = useAuth()
+// The markup must never be rendered twice: React would put the original HTML back and throw away the live DOM
+// the logic and 3D scenes are attached to. A fixed __html object and memo keep this div out of every re-render.
+const HTML = { __html: MARKUP }
+const Markup = memo(
+  forwardRef<HTMLDivElement>(function Markup(_, ref) {
+    return <div ref={ref} data-home2 suppressHydrationWarning dangerouslySetInnerHTML={HTML} />
+  }),
+)
 
-  // The header in the markup always says Sign in; once signed in, the same link (to /dashboard) says Dashboard.
+// The header in the markup always says Sign in; once signed in, the same link (to /dashboard) says Dashboard.
+// Kept in its own component so an auth change re-renders only this, never the markup.
+function SignInLabel({ box }: { box: RefObject<HTMLDivElement> }) {
+  const { isSignedIn } = useAuth()
   useEffect(() => {
     const a = box.current?.querySelector<HTMLAnchorElement>('[data-signin]')
     if (a) a.textContent = isSignedIn ? 'Dashboard' : 'Sign in'
-  }, [isSignedIn])
+  }, [box, isSignedIn])
+  return null
+}
+
+// Homepage 2, as designed. The markup arrives pre-filled for a wide screen; this binds the design's logic to it.
+export function HomeTwo() {
+  const box = useRef<HTMLDivElement>(null)
 
   // Smooth, eased wheel scrolling on the homepage; in-page links glide too. Off with reduced motion.
   useEffect(() => {
@@ -107,5 +120,10 @@ export function HomeTwo() {
     }
   }, [])
 
-  return <div ref={box} data-home2 suppressHydrationWarning dangerouslySetInnerHTML={{ __html: MARKUP }} />
+  return (
+    <>
+      <Markup ref={box} />
+      <SignInLabel box={box} />
+    </>
+  )
 }
