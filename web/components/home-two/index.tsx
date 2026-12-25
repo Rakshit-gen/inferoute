@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import Lenis from 'lenis'
+import { useAuth } from '@clerk/nextjs'
 import MARKUP from './markup'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -32,6 +33,13 @@ function load(src: string) {
 // Homepage 2, as designed. The markup arrives pre-filled for a wide screen; this binds the design's logic to it.
 export function HomeTwo() {
   const box = useRef<HTMLDivElement>(null)
+  const { isSignedIn } = useAuth()
+
+  // The header in the markup always says Sign in; once signed in, the same link (to /dashboard) says Dashboard.
+  useEffect(() => {
+    const a = box.current?.querySelector<HTMLAnchorElement>('[data-signin]')
+    if (a) a.textContent = isSignedIn ? 'Dashboard' : 'Sign in'
+  }, [isSignedIn])
 
   // Smooth, eased wheel scrolling on the homepage; in-page links glide too. Off with reduced motion.
   useEffect(() => {
