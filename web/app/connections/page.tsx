@@ -10,7 +10,7 @@ import { ms } from '@/lib/format'
 const DEFAULT_URL = process.env.NEXT_PUBLIC_DEFAULT_GATEWAY_URL || ''
 
 const inputCls =
-  'w-full rounded border border-line bg-panel-2 px-2 py-1.5 text-sm outline-none focus:border-route'
+  'field'
 
 export default function ConnectionsPage() {
   const conns = useConnections()
@@ -36,7 +36,7 @@ export default function ConnectionsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Connections</h1>
+        <h1 className="font-display text-[40px] font-medium leading-[1.05] tracking-[-0.035em]">Connections</h1>
         <p className="text-sm text-ink-dim">
           Each gateway you register here is private to your account. The dashboard and playground
           read from whichever one is active.

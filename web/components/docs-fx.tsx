@@ -43,7 +43,7 @@ export function Lifecycle({ steps }: { steps: { title: string; body: string; exi
             </span>
             <div className={`min-w-0 flex-1 transition-opacity duration-300 ${lit ? 'opacity-100' : 'opacity-55'}`}>
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                <div className="font-display text-[16px] font-semibold text-ink">{s.title}</div>
+                <div className="font-display text-[18px] font-medium tracking-[-0.01em] text-ink">{s.title}</div>
                 <span
                   className={`rounded border px-1.5 py-px font-mono text-[11px] ${
                     s.ok ? 'border-ok/40 text-ok' : 'border-line text-ink-dim'

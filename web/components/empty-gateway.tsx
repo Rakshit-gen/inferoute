@@ -62,7 +62,7 @@ export function EmptyGateway({
           <div className="flex items-start gap-4">
             <Owl className="h-12 w-12 shrink-0 drop-shadow-[0_6px_12px_rgba(37,106,232,0.3)]" />
             <div>
-              <h2 className="font-display text-xl font-semibold tracking-tight text-ink">{title}</h2>
+              <h2 className="font-display text-[28px] font-medium tracking-[-0.02em] text-ink">{title}</h2>
               <p className="mt-1 text-[15px] leading-relaxed text-ink-dim">{body}</p>
             </div>
           </div>
@@ -138,7 +138,7 @@ export function GatewayGate({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">{title}</h1>
+        <h1 className="font-display text-[40px] font-medium leading-[1.05] tracking-[-0.035em]">{title}</h1>
         <p className="text-sm text-ink-dim">{blurb}</p>
       </div>
       {none ? <EmptyGateway {...empty} layout={layout} /> : isLoading ? <Skeleton layout={layout} /> : children}

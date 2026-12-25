@@ -105,7 +105,7 @@ export default function Playground() {
             <select
               value={effectiveModel}
               onChange={(e) => setModel(e.target.value)}
-              className="w-full rounded border border-line bg-panel-2 px-2 py-1.5 font-mono text-sm outline-none focus:border-route"
+              className="field"
             >
               {models.length === 0 && <option value="">no models available</option>}
               {models.map((m) => (
@@ -123,7 +123,7 @@ export default function Playground() {
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={5}
-              className="w-full resize-y rounded border border-line bg-panel-2 px-2 py-1.5 text-sm outline-none focus:border-route"
+              className="field h-auto resize-y py-3 font-sans"
             />
           </div>
 

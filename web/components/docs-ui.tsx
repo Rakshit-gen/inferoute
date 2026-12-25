@@ -57,7 +57,7 @@ export function DocsNav({ groups }: { groups: NavGroup[] }) {
           }}
           placeholder="Search docs"
           aria-label="Search docs"
-          className="h-9 w-full rounded-lg border border-line bg-panel pl-8 pr-12 text-[13.5px] text-ink outline-none placeholder:text-ink-dim focus:border-route"
+          className="h-10 w-full rounded-full border border-transparent bg-panel-2 pl-9 pr-12 text-[14px] text-ink outline-none placeholder:text-ink-dim focus:border-route"
         />
         <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-line bg-panel-2 px-1.5 py-px font-sans text-[11px] text-ink-dim">
           ⌘K
@@ -148,10 +148,10 @@ export function CodeBlock({ code, title, lang = 'shell' }: { code: string; title
     } catch {}
   }
   return (
-    <div className="group/code mt-5 overflow-hidden rounded-xl border border-line bg-panel">
-      <div className="flex h-10 items-center justify-between border-b border-line bg-panel-2/60 pl-4 pr-2">
+    <div className="group/code mt-5 overflow-hidden rounded-[18px] bg-panel-2">
+      <div className="flex h-11 items-center justify-between pl-6 pr-3">
         <span className="text-[12.5px] font-medium text-ink-dim">{title ?? (lang === 'json' ? 'JSON' : lang === 'shell' ? 'Terminal' : 'Text')}</span>
-        <button onClick={copy} className="flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] text-ink-dim transition-colors hover:bg-panel hover:text-ink">
+        <button onClick={copy} className="flex h-8 items-center gap-1.5 rounded-full bg-panel px-3 text-[12.5px] text-ink transition-colors hover:bg-[#cbddff]">
           {done ? (
             <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 text-ok" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="m3.5 8.5 3 3 6-7" strokeLinecap="round" strokeLinejoin="round" />
@@ -165,7 +165,7 @@ export function CodeBlock({ code, title, lang = 'shell' }: { code: string; title
           {done ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-[1.7] text-ink">
+      <pre className="overflow-x-auto px-6 pb-5 pt-1 font-mono text-[14px] leading-[1.8] text-ink">
         {code.split('\n').map((l, i) => (
           <div key={i}>{lang === 'json' ? json(l, i) : lang === 'shell' ? shell(l, i) : l}{l === '' && '\u00a0'}</div>
         ))}

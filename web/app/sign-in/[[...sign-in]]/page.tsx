@@ -1,9 +1,10 @@
-import { SignIn } from "@clerk/nextjs";
+import { SignIn } from '@clerk/nextjs'
+import { AuthShell } from '@/components/auth-shell'
 
 export default function SignInPage() {
   return (
-    <div className="flex min-h-screen items-center justify-center">
+    <AuthShell title="Welcome back" note="Sign in to reach your gateways, the dashboard and the playground.">
       <SignIn />
-    </div>
-  );
+    </AuthShell>
+  )
 }

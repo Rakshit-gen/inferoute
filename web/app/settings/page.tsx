@@ -14,7 +14,7 @@ export default function SettingsPage() {
   return (
     <div className="space-y-10">
       <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Settings</h1>
+        <h1 className="font-display text-[40px] font-medium leading-[1.05] tracking-[-0.035em]">Settings</h1>
         <p className="text-sm text-ink-dim">Your gateways and your account.</p>
       </div>
 
@@ -96,7 +96,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   return (
     <section>
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4">
-        <h2 className="font-display text-[15px] font-semibold text-ink">{title}</h2>
+        <h2 className="font-display text-[17px] font-medium tracking-[-0.01em] text-ink">{title}</h2>
         {note && <p className="text-[13px] text-ink-dim">{note}</p>}
       </div>
       {children}

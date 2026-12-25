@@ -1,17 +1,15 @@
 import type { Metadata } from 'next'
 import { Credit } from '@/components/credit'
 import { ClerkProvider } from '@clerk/nextjs'
-import { IBM_Plex_Sans, Fragment_Mono } from 'next/font/google'
-import localFont from 'next/font/local'
+import { Inter, Inter_Tight, IBM_Plex_Mono } from 'next/font/google'
 import './globals.css'
 import { Providers } from './providers'
 import { Nav } from '@/components/nav'
-import { THEME_INIT } from '@/lib/theme'
 
-const sans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-sans' })
-const mono = Fragment_Mono({ subsets: ['latin'], weight: '400', variable: '--font-mono' })
-// One hand-drawn face for every highlight and margin note. Excalifont, SIL OFL 1.1, licence in app/fonts/OFL.txt.
-const hand = localFont({ src: './fonts/Excalifont-Regular.woff2', variable: '--font-hand', display: 'swap' })
+// The blue system's type: Inter Tight for headings, Inter for text, IBM Plex Mono for code.
+const sans = Inter({ subsets: ['latin'], weight: ['400', '500', '600'], variable: '--font-sans' })
+const display = Inter_Tight({ subsets: ['latin'], weight: ['500', '600'], variable: '--font-display' })
+const mono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variable: '--font-mono' })
 
 export const metadata: Metadata = {
   title: 'inferoute',
@@ -20,32 +18,36 @@ export const metadata: Metadata = {
   twitter: { card: 'summary_large_image' },
 }
 
-// Clerk reads the same theme tokens, so its dialogs follow light and dark.
+// Clerk reads the same theme tokens, so its dialogs match the site.
 const clerkAppearance = {
   variables: {
-    colorBackground: 'var(--panel)',
-    colorPrimary: 'var(--ink)',
-    colorText: 'var(--ink)',
-    colorTextSecondary: 'var(--ink-dim)',
-    colorInputBackground: 'var(--panel-2)',
-    colorInputText: 'var(--ink)',
-    colorNeutral: 'var(--ink)',
-    borderRadius: '0.375rem',
+    colorBackground: '#ffffff',
+    colorPrimary: '#2a5592',
+    colorText: '#03153d',
+    colorTextSecondary: '#2a5592',
+    colorInputBackground: '#ffffff',
+    colorInputText: '#03153d',
+    colorNeutral: '#03153d',
+    colorDanger: '#c42b2b',
+    fontFamily: 'var(--font-sans), system-ui, sans-serif',
+    borderRadius: '14px',
   },
   elements: {
-    formButtonPrimary: 'key key-ink key-sm justify-center',
-    socialButtonsBlockButton: 'text-ink',
-    socialButtonsBlockButtonText: 'text-ink',
-    card: 'border border-line',
+    card: 'rounded-[28px] border border-line shadow-[0_24px_60px_-28px_rgba(3,21,61,0.35)]',
+    cardBox: 'rounded-[28px] shadow-none',
+    headerTitle: 'font-display font-medium tracking-[-0.02em] text-ink',
+    formButtonPrimary: 'key key-ink h-11 w-full justify-center text-[15px] normal-case shadow-none',
+    formFieldInput: 'h-11 rounded-[14px] border border-[#86aae6] shadow-none focus:border-route focus:ring-2 focus:ring-route/20',
+    socialButtonsBlockButton: 'h-11 rounded-full border border-line bg-panel-2 text-ink shadow-none hover:bg-[#e6efff]',
+    socialButtonsBlockButtonText: 'text-ink font-medium',
+    footer: 'bg-none bg-panel-2',
+    footerActionLink: 'text-route font-medium hover:text-ink',
   },
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${sans.variable} ${mono.variable} ${hand.variable}`}>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
-      </head>
+    <html lang="en" suppressHydrationWarning className={`${sans.variable} ${display.variable} ${mono.variable}`}>
       <body className="min-h-screen">
         <ClerkProvider appearance={clerkAppearance}>
           <Providers>

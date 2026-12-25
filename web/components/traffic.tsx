@@ -16,12 +16,14 @@ function Tile({
   tone?: string
 }) {
   return (
-    <div className="panel p-3">
-      <div className="eyebrow">{label}</div>
-      <div className="mono-num mt-1 text-2xl" style={{ color: tone }}>
+    <div className="flex min-h-[148px] flex-col justify-between rounded-[24px] bg-panel-2 p-5 first:bg-[linear-gradient(200deg,#F5F9FF,#ABC9FF)]">
+      <div className="font-display text-[40px] font-medium leading-none tracking-[-0.04em] tabular-nums" style={{ color: tone }}>
         {value}
       </div>
-      {hint && <div className="mono-num text-[0.65rem] text-ink-dim">{hint}</div>}
+      <div>
+        <div className="text-[15px] text-ink">{label}</div>
+        {hint && <div className="mono-num text-[12px] text-ink-dim">{hint}</div>}
+      </div>
     </div>
   )
 }

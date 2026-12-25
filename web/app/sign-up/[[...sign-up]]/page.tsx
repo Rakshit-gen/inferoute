@@ -1,9 +1,10 @@
-import { SignUp } from "@clerk/nextjs";
+import { SignUp } from '@clerk/nextjs'
+import { AuthShell } from '@/components/auth-shell'
 
 export default function SignUpPage() {
   return (
-    <div className="flex min-h-screen items-center justify-center">
+    <AuthShell title="Create an account" note="Add your gateway once and watch every request it routes.">
       <SignUp />
-    </div>
-  );
+    </AuthShell>
+  )
 }

@@ -4,36 +4,19 @@
 
 :root {
   color-scheme: light;
-  --void: #fafaf8;
+  /* The blue system: white is the page, navy is the words, ocean is anything you press, mist is light and glow. */
+  --void: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f3f3f0;
-  --line: #e2e2dd;
-  --ink: #0a0a0a;
-  --ink-dim: #5a5a55;
-  --ink-body: #34342f;
-  --route: #256ae8;
-  --cache: #6b46c1;
+  --panel-2: #f5f9ff;
+  --line: #dce8fa;
+  --ink: #03153d;
+  --ink-dim: #2a5592;
+  --ink-body: #102d5c;
+  --route: #2a5592;
+  --cache: #5681c2;
   --alert: #c42b2b;
   --warn: #8a5a00;
-  --ok: #2f8f4e;
-}
-
-/* Dark: near-black ground, white ink. What matters (inferoute, the server in use, the main button) is lit;
-   everything around it steps back. */
-[data-theme='dark'] {
-  color-scheme: dark;
-  --void: #0b0b0c;
-  --panel: #131315;
-  --panel-2: #1a1a1d;
-  --line: #27272b;
-  --ink: #f4f4f0;
-  --ink-dim: #9c9c97;
-  --ink-body: #cfcfca;
-  --route: #f4f4f0;
-  --cache: #a78bfa;
-  --alert: #f87171;
-  --warn: #f5b94a;
-  --ok: #4ade80;
+  --ok: #1c427a;
 }
 
 html {
@@ -50,6 +33,10 @@ body {
 @layer components {
   .panel {
     @apply rounded border border-line bg-panel;
+  }
+  /* Inputs, from the blue system: white, an ocean-blue hairline, 14px corners, mono text. */
+  .field {
+    @apply h-11 w-full rounded-[14px] border border-[#86aae6] bg-white px-4 font-mono text-[14px] text-ink outline-none transition-colors placeholder:text-ink-dim/70 focus:border-route focus:ring-2 focus:ring-route/20;
   }
   .eyebrow {
     @apply text-[13px] text-ink-dim;
@@ -83,21 +70,6 @@ body {
   box-shadow: 0 0 10px 2px color-mix(in srgb, var(--route) 70%, transparent);
 }
 
-/* Streaming span in the request trace: chunks moving through the bar. */
-@keyframes stream-ticks {
-  to {
-    background-position: 24px 0;
-  }
-}
-.stream-ticks {
-  background-image: repeating-linear-gradient(
-    90deg,
-    transparent 0 10px,
-    color-mix(in srgb, var(--void) 45%, transparent) 10px 12px
-  );
-  animation: stream-ticks 0.6s linear infinite;
-}
-
 /* Gateway diagram: a slow dash shows which way requests travel. */
 @keyframes flow {
   to {
@@ -110,119 +82,52 @@ body {
   animation: flow 2.4s linear infinite;
 }
 
-/* Below the hero the page is ruled like Linear's: faint guide lines down
-   both sides of the content and a full-bleed rule between sections. */
-.ruled {
-  position: relative;
-}
-.ruled > * {
-  position: relative;
-  padding-block: 5.5rem;
-}
-@media (min-width: 640px) {
-  .ruled > * {
-    padding-block: 7.5rem;
-  }
-}
-.ruled > *::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 50%;
-  width: 100vw;
-  height: 1px;
-  transform: translateX(-50%);
-  background: var(--line);
-}
-.ruled > footer {
-  padding-block: 2rem;
-}
-@media (min-width: 1024px) {
-  .ruled::after {
-    content: '';
-    position: absolute;
-    inset: 0 -2rem;
-    border-inline: 1px solid var(--line);
-    pointer-events: none;
-  }
-}
 
-/* Faint dot grid behind one chart, fading out at the edges. */
-.dotgrid::before {
-  content: '';
-  position: absolute;
-  inset: -3rem -2rem;
-  z-index: -1;
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--ink) 18%, transparent) 1px, transparent 1.2px);
-  background-size: 16px 16px;
-  mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
-  pointer-events: none;
-}
-
-/* Glossy keys: a soft gradient face, a hairline inner ring, a lit top edge and a sheen over
-   the top half. Presses sink one pixel. */
+/* Buttons, from the blue system: pills. Ocean for the main action, a mist pill for the rest. */
 .key {
   position: relative;
-  overflow: hidden;
-  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   white-space: nowrap;
   user-select: none;
-  border-radius: 0.75rem;
-  background: linear-gradient(180deg, #ffffff, #fafaf9 50%, #f5f5f4);
-  color: #0c0a09;
-  font-size: 14px;
-  font-weight: 450;
-  letter-spacing: -0.01em;
-  box-shadow: inset 0 0 0 1px rgb(28 25 23 / 0.1), inset 0 1px 0 #fff, 0 1px 2px rgb(28 25 23 / 0.06);
-  transition: box-shadow 200ms ease-out, background 200ms ease-out, transform 120ms ease-out;
+  height: 2.75rem;
+  padding-inline: 1.375rem;
+  gap: 0.5rem;
+  border-radius: 999px;
+  background: #e6efff;
+  color: #03153d;
+  font-size: 15px;
+  font-weight: 500;
+  transition: background 200ms cubic-bezier(0.25, 0.1, 0.25, 1), color 200ms cubic-bezier(0.25, 0.1, 0.25, 1), transform 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 .key:hover {
-  background: linear-gradient(180deg, #ffffff, #ffffff 50%, #f5f5f4);
-  box-shadow: inset 0 0 0 1px rgb(28 25 23 / 0.18), inset 0 1px 0 #fff, 0 1px 2px rgb(28 25 23 / 0.06);
+  background: #cbddff;
 }
 .key:active {
-  transform: translateY(1px);
-  background: #f5f5f4;
-  box-shadow: inset 0 0 0 1px rgb(28 25 23 / 0.18), inset 0 1px 2px rgb(28 25 23 / 0.08);
+  transform: scale(0.97);
 }
-/* The main one: blue in light, with a sheen across the top half. */
 .key-ink {
-  background: linear-gradient(180deg, #4f92ff, #3982fe 50%, #256ae8);
-  color: #fff;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2), inset 0 1px 0 rgb(255 255 255 / 0.4), 0 1px 2px rgb(37 106 232 / 0.22);
-}
-.key-ink::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 50% 0;
-  z-index: -1;
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.18), rgb(255 255 255 / 0.04) 50%, transparent);
-  pointer-events: none;
+  background: #2a5592;
+  color: #ffffff;
 }
 .key-ink:hover {
-  background: linear-gradient(180deg, #5d9bff, #4389ff 50%, #2d72f0);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2), inset 0 1px 0 rgb(255 255 255 / 0.4), 0 3px 10px -2px rgb(57 130 254 / 0.34);
+  background: #1c427a;
 }
 .key-ink:active {
-  background: linear-gradient(180deg, #2f75f0, #266be8 50%, #1f5ed4);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.15), inset 0 1px 2px rgb(0 0 0 / 0.2);
+  background: #03153d;
 }
 .key-sm {
-  height: 2.125rem;
-  padding-inline: 0.75rem;
+  height: 2.25rem;
+  padding-inline: 1rem;
   gap: 0.375rem;
-  border-radius: 0.7rem;
-  font-size: 12.5px;
+  font-size: 14px;
 }
 .key-xs {
-  height: 1.75rem;
-  padding-inline: 0.6rem;
+  height: 1.875rem;
+  padding-inline: 0.75rem;
   gap: 0.35rem;
-  border-radius: 0.55rem;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 .key-danger {
   color: var(--alert);
@@ -233,38 +138,8 @@ body {
   pointer-events: none;
 }
 .key:focus-visible {
-  outline: 2px solid rgb(57 130 254 / 0.35);
-  outline-offset: 2px;
-}
-[data-theme='dark'] .key {
-  background: linear-gradient(180deg, #2a2a2e, #1c1c1f 50%, #161618);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1), inset 0 1px 0 rgb(255 255 255 / 0.08), 0 1px 2px rgb(0 0 0 / 0.5);
-}
-[data-theme='dark'] .key:hover {
-  background: linear-gradient(180deg, #323236, #222225 50%, #1a1a1d);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.5);
-}
-[data-theme='dark'] .key:active {
-  background: #18181b;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1), inset 0 1px 2px rgb(0 0 0 / 0.6);
-}
-/* In the dark the main key turns white, the brightest thing on the page. */
-[data-theme='dark'] .key-ink {
-  background: linear-gradient(180deg, #ffffff, #f4f4f0 50%, #dcdcd6);
-  color: #0b0b0c;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5), inset 0 1px 0 #fff, 0 1px 3px rgb(0 0 0 / 0.5);
-}
-[data-theme='dark'] .key-ink::before {
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.5), transparent);
-}
-[data-theme='dark'] .key-ink:hover {
-  background: linear-gradient(180deg, #ffffff, #fafaf7 50%, #e6e6e1);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.6), inset 0 1px 0 #fff, 0 4px 14px -2px rgb(255 255 255 / 0.15);
-}
-[data-theme='dark'] .key-ink:active {
-  background: #dcdcd6;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4), inset 0 1px 2px rgb(0 0 0 / 0.25);
+  outline: 3px solid #2a5592;
+  outline-offset: 3px;
 }
 /* Chevron that grows a shaft on hover. */
 .key .arrow-shaft {
@@ -290,73 +165,6 @@ body {
   }
 }
 
-/* Dither fill: a dot screen in ink. Used for bars that are not the answer. */
-.dither {
-  background-image: radial-gradient(circle, var(--ink) 0.8px, transparent 1.1px);
-  background-size: 3px 3px;
-}
-.dither-soft {
-  background-image: radial-gradient(circle, var(--ink-dim) 0.7px, transparent 1px);
-  background-size: 3px 3px;
-  opacity: 0.7;
-}
-@keyframes dither-drift {
-  to {
-    background-position: 12px 0;
-  }
-}
-.dither-move {
-  animation: dither-drift 0.9s linear infinite;
-}
-
-/* Install tabs: new code slides in from the right. */
-@keyframes tab-in {
-  from {
-    opacity: 0;
-    transform: translateX(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.tab-in {
-  animation: tab-in 0.25s ease-out both;
-}
-
-/* The accent headline phrase: a hairline that draws itself under the words. */
-@keyframes underline-draw {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-.underline-draw::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -0.12em;
-  height: 2px;
-  background: var(--route);
-  transform-origin: left;
-  animation: underline-draw 0.7s cubic-bezier(0.2, 0.6, 0.2, 1) 0.5s both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-led-pulse,
-  .animate-pip,
-  .dispatch-pip,
-  .flow,
-  .stream-ticks,
-  .dither-move,
-  .tab-in,
-  .underline-draw::after {
-    animation: none !important;
-  }
-}
 
 main p code {
   font-family: var(--font-mono), monospace;
@@ -369,62 +177,16 @@ main p code {
   background: color-mix(in srgb, var(--route) 22%, transparent);
 }
 
-/* Thin scrollbars in the graphite theme */
+/* Thin scrollbars */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
 
-/* Very slight paper grain on the page background, under the panels. Static SVG noise, no JS. */
-body::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.07;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1.4 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 160px 160px;
-}
-[data-theme='dark'] body::after {
-  opacity: 0.05;
-  filter: invert(1);
-}
-
-/* Reading progress on the homepage: a 2px ink line that fills left to right, the tip a small dot. */
-.scroll-progress {
-  --p: 0;
-  position: fixed;
-  inset: 0 0 auto 0;
-  z-index: 60;
-  height: 2px;
-  pointer-events: none;
-}
-.scroll-progress::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--route);
-  transform: scaleX(var(--p));
-  transform-origin: left;
-}
-.scroll-progress > span {
-  position: absolute;
-  top: -2px;
-  left: calc(var(--p) * 100%);
-  width: 6px;
-  height: 6px;
-  margin-left: -3px;
-  border-radius: 999px;
-  background: var(--route);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--route) 15%, transparent);
-  opacity: min(1, calc(var(--p) * 40));
-}
-
 /* The page scrollbar: thin, rounded, quiet until you reach for it. */
 html {
   scrollbar-width: thin;
-  scrollbar-color: #c9c9c3 transparent;
+  scrollbar-color: #cbddff transparent;
 }
 ::-webkit-scrollbar {
   width: 10px;
@@ -436,130 +198,35 @@ html {
 ::-webkit-scrollbar-thumb {
   border: 3px solid transparent;
   border-radius: 999px;
-  background: #c9c9c3 padding-box;
+  background: #cbddff padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #8a8a84 padding-box;
+  background: #86aae6 padding-box;
 }
 
-[data-theme='dark'] {
-  scrollbar-color: #3a3a40 transparent;
-}
-[data-theme='dark'] ::-webkit-scrollbar-thumb {
-  background: #3a3a40 padding-box;
-}
-[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
-  background: #5c5c63 padding-box;
-}
-
-/* Ready for production drawings: one 4 s loop each, running only while the row is on screen. */
-.ops-art * {
-  animation-duration: 4s;
-  animation-iteration-count: infinite;
-  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  animation-play-state: paused;
-}
-.on .ops-art * {
-  animation-play-state: running;
-}
-.ops-draw {
-  stroke-dasharray: 1;
-  animation-name: ops-draw;
-}
-@keyframes ops-draw {
-  0% { stroke-dashoffset: 1; }
-  45%, 90% { stroke-dashoffset: 0; opacity: 1; }
-  100% { stroke-dashoffset: 0; opacity: 0; }
-}
-.ops-grow {
-  transform-box: fill-box;
-  transform-origin: left;
-  animation-name: ops-grow;
-}
-@keyframes ops-grow {
-  0% { transform: scaleX(0); }
-  25%, 88% { transform: scaleX(1); opacity: 1; }
-  100% { transform: scaleX(1); opacity: 0; }
-}
-.ops-drain {
-  transform-box: fill-box;
-  transform-origin: left;
-  animation-name: ops-drain;
-}
-@keyframes ops-drain {
-  0%, 10% { transform: scaleX(1); opacity: 1; }
-  40%, 92% { transform: scaleX(0); opacity: 1; }
-  100% { transform: scaleX(1); opacity: 0; }
-}
-.ops-late,
-.ops-blink {
-  animation-name: ops-late;
-}
-@keyframes ops-late {
-  0%, 55% { opacity: 0; }
-  62%, 92% { opacity: 1; }
-  100% { opacity: 0; }
-}
-.ops-refuse {
-  animation-name: ops-refuse;
-}
-@keyframes ops-refuse {
-  0%, 15% { opacity: 0; transform: translateX(6px); }
-  30%, 45% { opacity: 1; transform: none; }
-  50% { transform: translateX(-2px); }
-  55% { transform: translateX(2px); }
-  60% { transform: none; opacity: 1; }
-  80%, 100% { opacity: 0; }
-}
-.ops-drainbox {
-  animation-name: ops-drainbox;
-}
-@keyframes ops-drainbox {
-  0%, 20% { opacity: 1; }
-  40%, 80% { opacity: 0.3; }
-  100% { opacity: 1; }
-}
-.ops-dot {
-  fill: var(--ok);
-  animation-name: ops-dot;
-}
-@keyframes ops-dot {
-  0%, 20% { fill: var(--ok); }
-  30%, 80% { fill: var(--warn); }
-  100% { fill: var(--ok); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ops-art * { animation: none !important; }
-}
-
-/* Install: the line to run next is lit, stepping through the commands in order. */
-.step-line {
-  transition: background-color 0.3s, color 0.3s;
-}
-.step-line[data-on='true'] {
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
-  color: var(--ink);
-}
 
 /* App panels: a first-line label becomes a header bar, like the homepage panels. */
 .panel.p-4 > .eyebrow:first-child,
 .panel.p-3 > .eyebrow:first-child {
   margin: -1rem -1rem 1rem;
-  padding: 0.6rem 1rem;
+  padding: 0.7rem 1rem;
   border-bottom: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  background: var(--panel-2);
   color: var(--ink);
+  font-weight: 500;
 }
 .panel.p-3 > .eyebrow:first-child {
   margin: -0.75rem -0.75rem 0.75rem;
   padding: 0.55rem 0.75rem;
 }
 .panel {
-  border-radius: 0.6rem;
+  border-radius: 20px;
 }
 
 /* Loading blocks: a soft band of light sweeps across. */
 .skel {
-  border-radius: 0.6rem;
+  border-radius: 14px;
   background: linear-gradient(90deg, var(--panel-2) 0%, color-mix(in srgb, var(--panel-2) 40%, var(--panel)) 50%, var(--panel-2) 100%);
   background-size: 200% 100%;
   animation: skel 1.6s ease-in-out infinite;
@@ -594,117 +261,4 @@ html {
   font-weight: 600;
 }
 
-/* Homepage gateway diagram */
-.gw-grid {
-  background-image: radial-gradient(color-mix(in srgb, var(--ink) 9%, transparent) 1px, transparent 1px);
-  background-size: 18px 18px;
-}
-.gw-node {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  padding: 0.6rem 0.8rem;
-  transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
-}
-.gw-node-on {
-  border-color: var(--route);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--route) 14%, transparent);
-}
-.gw-node-down {
-  border-color: color-mix(in srgb, var(--alert) 60%, transparent);
-  opacity: 0.7;
-}
-.gw-check {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  border-radius: 7px;
-  padding: 0.4rem 0.55rem;
-  font-size: 13.5px;
-  color: var(--ink-dim);
-  transition: background-color 0.25s, color 0.25s;
-}
-.gw-tick {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  color: transparent;
-  transition: all 0.25s;
-}
-.gw-check-pass .gw-tick {
-  border-color: var(--ok);
-  background: var(--ok);
-  color: var(--void);
-}
-.gw-check-hit {
-  background: color-mix(in srgb, var(--route) 9%, transparent);
-  color: var(--route);
-}
-.gw-check-hit .gw-tick {
-  border-color: var(--route);
-  background: var(--route);
-  color: var(--void);
-}
-.gw-check-skip {
-  opacity: 0.55;
-}
-.gw-beam {
-  stroke-dasharray: 18 100;
-  stroke-dashoffset: 18;
-  animation: gw-beam 0.65s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-.gw-beam-late {
-  animation-delay: 0.35s;
-}
-@keyframes gw-beam {
-  to {
-    stroke-dashoffset: -100;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .gw-beam {
-    animation: none;
-    stroke-dasharray: none;
-  }
-}
-
-/* Bands: a section whose background runs the full width of the screen, to break up the page. */
-.ruled > .band::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 50%;
-  width: 100vw;
-  transform: translateX(-50%);
-  background: color-mix(in srgb, var(--ink) 6.5%, var(--void));
-  z-index: -1;
-}
-.ruled > .band {
-  isolation: isolate;
-}
-/* An inverted band: dark in the light theme, a lifted panel in the dark one. */
-:root:not([data-theme='dark']) .band-ink::after {
-  background: #0e0e10;
-}
-:root:not([data-theme='dark']) .band-ink {
-  color-scheme: dark;
-  --void: #0e0e10;
-  --panel: #151518;
-  --panel-2: #1b1b1f;
-  --line: #2a2a2f;
-  --ink: #f4f4f0;
-  --ink-dim: #a3a39e;
-  --ink-body: #cfcfca;
-  --route: #6ea8ff;
-  --cache: #a78bfa;
-  --alert: #f87171;
-  --warn: #f5b94a;
-  --ok: #4ade80;
-  color: var(--ink);
-}
-[data-theme='dark'] .band-ink::after {
-  background: #141417;
-}
 

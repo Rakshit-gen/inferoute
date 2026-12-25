@@ -5,17 +5,15 @@ const tone = (name: string) => `color-mix(in srgb, var(--${name}) calc(<alpha-va
 
 const config: Config = {
   content: ['./app/**/*.{ts,tsx}', './components/**/*.{ts,tsx}'],
-  darkMode: ['selector', '[data-theme="dark"]'],
   theme: {
     extend: {
       colors: Object.fromEntries(
         ['void', 'panel', 'panel-2', 'line', 'ink', 'ink-body', 'ink-dim', 'route', 'cache', 'alert', 'warn', 'ok'].map((n) => [n, tone(n)]),
       ),
       fontFamily: {
-        display: ['var(--font-sans)', 'system-ui', 'sans-serif'],
+        display: ['var(--font-display)', 'var(--font-sans)', 'system-ui', 'sans-serif'],
         sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
         mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
-        hand: ['var(--font-hand)', 'cursive'],
       },
       borderRadius: {
         DEFAULT: '0.375rem',

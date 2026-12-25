@@ -12,7 +12,7 @@ function slug(s: React.ReactNode) {
 
 function H2({ id, children }: { id: string; children: React.ReactNode }) {
   return (
-    <h2 id={id} className="group mt-16 scroll-mt-8 border-t border-line pt-12 font-display text-[28px] font-semibold leading-tight tracking-tight text-ink">
+    <h2 id={id} className="group mt-16 scroll-mt-8 border-t border-line pt-12 font-display text-[36px] font-medium leading-[1.05] tracking-[-0.035em] text-ink">
       <a href={`#${id}`} className="relative">
         {children}
         <span aria-hidden className="ml-2 text-ink-dim opacity-0 transition-opacity group-hover:opacity-100">
@@ -26,7 +26,7 @@ function H2({ id, children }: { id: string; children: React.ReactNode }) {
 function H3({ children, id }: { children: React.ReactNode; id?: string }) {
   const i = id ?? slug(children)
   return (
-    <h3 id={i} className="group mt-10 scroll-mt-8 font-display text-[19px] font-semibold tracking-tight text-ink">
+    <h3 id={i} className="group mt-10 scroll-mt-8 font-display text-[22px] font-medium tracking-[-0.02em] text-ink">
       <a href={`#${i}`}>
         {children}
         <span aria-hidden className="ml-1.5 text-ink-dim opacity-0 transition-opacity group-hover:opacity-100">
@@ -68,15 +68,15 @@ function B({ children }: { children: React.ReactNode }) {
 }
 
 const CALLOUT = {
-  note: { label: 'Note', cls: 'border-route/30 bg-route/[0.06]', tint: 'text-route', d: 'M10 6.5v.01M10 9v4.5M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z' },
+  note: { label: 'Note', cls: 'border-transparent bg-panel-2', tint: 'text-route', d: 'M10 6.5v.01M10 9v4.5M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z' },
   warning: { label: 'Warning', cls: 'border-warn/40 bg-warn/[0.08]', tint: 'text-warn', d: 'M10 7.5v3.5M10 13.5v.01M8.6 3.2 2.3 14.5A1.6 1.6 0 0 0 3.7 17h12.6a1.6 1.6 0 0 0 1.4-2.5L11.4 3.2a1.6 1.6 0 0 0-2.8 0Z' },
-  tip: { label: 'Tip', cls: 'border-ok/30 bg-ok/[0.07]', tint: 'text-ok', d: 'M7.5 15h5M8 17.5h4M10 2.5a5.5 5.5 0 0 0-3 10.1V14h6v-1.4a5.5 5.5 0 0 0-3-10.1Z' },
+  tip: { label: 'Tip', cls: 'border-transparent bg-panel-2', tint: 'text-route', d: 'M7.5 15h5M8 17.5h4M10 2.5a5.5 5.5 0 0 0-3 10.1V14h6v-1.4a5.5 5.5 0 0 0-3-10.1Z' },
 }
 
 function Callout({ type = 'note', title, children }: { type?: keyof typeof CALLOUT; title?: string; children: React.ReactNode }) {
   const c = CALLOUT[type]
   return (
-    <div className={`mt-6 rounded-xl border px-5 py-4 ${c.cls}`}>
+    <div className={`mt-6 rounded-[18px] border px-6 py-5 ${c.cls}`}>
       <div className={`flex items-center gap-2 text-[14.5px] font-semibold ${c.tint}`}>
         <svg viewBox="0 0 20 20" className="h-[18px] w-[18px] shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
           <path d={c.d} />
@@ -116,7 +116,7 @@ function Fields({ items }: { items: [string, React.ReactNode][] }) {
 /** API endpoints: method badges, then the path, then what it does. */
 function Endpoints({ items }: { items: [string, React.ReactNode][] }) {
   return (
-    <div className="mt-5 overflow-hidden rounded-xl border border-line">
+    <div className="mt-5 overflow-hidden rounded-[18px] border border-line">
       {items.map(([sig, desc], i) => {
         const parts = sig.split(', ')
         return (
@@ -147,7 +147,7 @@ function Endpoints({ items }: { items: [string, React.ReactNode][] }) {
 
 function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
   return (
-    <div className="mt-5 overflow-x-auto rounded-xl border border-line">
+    <div className="mt-5 overflow-x-auto rounded-[18px] border border-line">
       <table className="w-full text-[14px]">
         <thead className="bg-panel-2/70">
           <tr className="text-[13px] text-ink-dim">
@@ -181,7 +181,7 @@ function Steps({ children }: { children: React.ReactNode }) {
 function Step({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <li className="relative pb-10 last:pb-2">
-      <h3 id={slug(title)} className="scroll-mt-8 font-display text-[18px] font-semibold tracking-tight text-ink">
+      <h3 id={slug(title)} className="scroll-mt-8 font-display text-[20px] font-medium tracking-[-0.02em] text-ink">
         {title}
       </h3>
       {children}
@@ -454,7 +454,7 @@ export default function Docs() {
           <span className="text-ink">Gateway</span>
           <span className="ml-auto rounded-full border border-line px-2.5 py-0.5 text-[12px]">v0.4.0</span>
         </div>
-        <h1 className="mt-4 font-display text-[40px] font-semibold leading-[1.1] tracking-tight text-ink">inferoute documentation</h1>
+        <h1 className="mt-4 font-display text-[52px] font-medium leading-[1.05] tracking-[-0.035em] text-ink">inferoute documentation</h1>
         <p className="mt-4 text-[19px] leading-[1.6] text-ink-dim">
           Run one OpenAI-compatible endpoint in front of all your model servers. This guide covers setup, how a request
           moves through the gateway, and every setting in the config file.
@@ -467,7 +467,7 @@ export default function Docs() {
             ['#api', 'HTTP API', 'The proxy endpoint, introspection and admin routes.'],
             ['#deploying', 'Deploy to production', 'Health checks, keys, TLS and networking.'],
           ].map(([href, t, d]) => (
-            <a key={href} href={href} className="group rounded-xl border border-line bg-panel p-4 transition-colors hover:border-route/50">
+            <a key={href} href={href} className="group rounded-[20px] border border-transparent bg-panel-2 p-5 transition-colors hover:border-[#abc9ff] hover:bg-[#e6efff]">
               <div className="flex items-center justify-between text-[15px] font-semibold text-ink">
                 {t}
                 <span aria-hidden className="text-ink-dim transition-transform group-hover:translate-x-0.5 group-hover:text-route">
@@ -479,7 +479,7 @@ export default function Docs() {
           ))}
         </div>
 
-        <details className="mt-8 rounded-xl border border-line bg-panel lg:hidden">
+        <details className="mt-8 rounded-[18px] bg-panel-2 lg:hidden">
           <summary className="cursor-pointer px-4 py-3 text-[14.5px] font-medium text-ink">On this page</summary>
           <div className="grid gap-4 border-t border-line px-4 py-4 sm:grid-cols-2">
             {nav.map((g) => (
