@@ -41,6 +41,9 @@ export function Nav() {
   const onLivePage = pathname.startsWith('/dashboard') || pathname.startsWith('/playground')
   const rate = useReqRate(Boolean(isSignedIn) && onLivePage)
 
+  // The homepage brings its own sticky bar.
+  if (pathname === '/') return null
+
   // Page links, GitHub and the theme switch live in the dock; the bar keeps the brand and the account.
   return (
     <header className="relative z-20 border-b border-line bg-void">
