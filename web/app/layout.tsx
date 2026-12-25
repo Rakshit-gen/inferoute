@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { Credit } from '@/components/credit'
 import { ClerkProvider } from '@clerk/nextjs'
 import { IBM_Plex_Sans, Fragment_Mono } from 'next/font/google'
 import localFont from 'next/font/local'
@@ -50,6 +51,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Providers>
             <Nav />
             <main className="relative z-10 mx-auto max-w-6xl px-4 pb-16 pt-6 sm:px-6">{children}</main>
+            <Credit />
           </Providers>
         </ClerkProvider>
       </body>

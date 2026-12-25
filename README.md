@@ -4,6 +4,8 @@
 [![release](https://img.shields.io/github/v/release/Rakshit-gen/inferoute)](https://github.com/Rakshit-gen/inferoute/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+Website and dashboard frontend designed by [Manya](https://www.linkedin.com/in/manya-srivastava-2b0983293/).
+
 A small Go gateway that sits in front of your own LLM servers (vLLM, SGLang,
 llama.cpp, Ollama) and makes several of them look like one OpenAI endpoint.
 
@@ -289,6 +291,10 @@ longer retried, and the cache is exact by default).
 0.3.0 keeps 0.2.0 configs working as they are; building from source now
 needs Go 1.26. 0.4.0 stops retrying a backend's `502` and `504`, refuses
 bodies with repeated fields and starts with a cold cache; see the changelog.
+
+## Credits
+
+The frontend (website, docs and dashboard) was designed by [Manya](https://www.linkedin.com/in/manya-srivastava-2b0983293/).
 
 ## License
 
