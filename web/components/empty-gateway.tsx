@@ -4,7 +4,7 @@ import Link from 'next/link'
 import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import { Arrow } from '@/components/arrow'
-import { InstallLine } from '@/components/landing'
+import { InstallLine } from '@/components/install-line'
 import { Owl } from '@/components/owl'
 import { CONN_HINT, useConnections } from '@/lib/use-connections'
 
