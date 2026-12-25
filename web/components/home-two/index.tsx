@@ -26,7 +26,7 @@ export function HomeTwo() {
   // Smooth, eased wheel scrolling on the homepage; in-page links glide too. Off with reduced motion.
   useEffect(() => {
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const lenis = new Lenis({ duration: 1.1, anchors: { offset: -72 } })
+    const lenis = new Lenis({ lerp: 0.16, anchors: { offset: -72 } })
     let raf = requestAnimationFrame(function tick(t) {
       lenis.raf(t)
       raf = requestAnimationFrame(tick)
